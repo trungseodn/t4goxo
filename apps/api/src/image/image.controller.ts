@@ -11,7 +11,7 @@ import { map } from 'rxjs/operators';
 import { ZTTeamFacebookService } from '../facebook/facebook.service';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ztteam_getImagesPath, ztteam_getStorageRoot, ztteam_getVideosPath } from '../common/ztteam_storage.util';
+import { ztteam_getImagesPath, ztteam_getStorageRoot, ztteam_getVideosPath, ztteam_resolveImageFile, ztteam_resolveVideoFile } from '../common/ztteam_storage.util';
 import { ZTTeamFetcherService } from '../crawler/fetcher.service';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
@@ -680,17 +680,34 @@ export class ZTTeamImageController {
       where.page_id = body.pageId;
     }
 
-    const failedPosts = await this.prisma.ztteam_images.findMany({
+    const allFailedPosts = await this.prisma.ztteam_images.findMany({
       where,
       orderBy: { created_at: 'asc' },
-      select: { id: true, image_url: true, created_at: true, page_id: true }
+      select: { id: true, image_url: true, video_url: true, created_at: true, page_id: true, page: { select: { post_format: true } } }
+    });
+
+    /**
+     * ZTTeam: Không đưa lại hàng chờ những bài đã có ảnh nhưng mất file trên máy chủ.
+     * Những bài này chắc chắn lỗi lại và chiếm lượt đăng của các Page khác.
+     */
+    let skippedMissingFile = 0;
+    const failedPosts = allFailedPosts.filter((post) => {
+      if (!post.image_url) return true; // chưa có ảnh -> đưa về QUEUED để tạo lại
+      const imageOk = Boolean(ztteam_resolveImageFile(post.id, post.image_url));
+      const videoOk = post.page?.post_format !== 'reel' || !post.video_url || Boolean(ztteam_resolveVideoFile(post.video_url));
+      if (imageOk && videoOk) return true;
+      skippedMissingFile++;
+      return false;
     });
 
     if (failedPosts.length === 0) {
       return {
         success: true,
         count: 0,
-        message: 'Không có bài viết lỗi đăng nào cần khôi phục'
+        skippedMissingFile,
+        message: skippedMissingFile > 0
+          ? `Không có bài viết lỗi nào khôi phục được (${skippedMissingFile} bài đã mất file trên máy chủ nên được giữ ở trạng thái lỗi)`
+          : 'Không có bài viết lỗi đăng nào cần khôi phục'
       };
     }
 
@@ -743,12 +760,14 @@ export class ZTTeamImageController {
       // bỏ qua lỗi nếu không có reels
     }
 
-    this.logger.log(`[Batch Retry Failed Posts] Reset ${updatedCount} failed posts to COMPLETED/QUEUED (scheduleMode: ${scheduleMode}, pageId: ${body?.pageId || 'ALL'})`);
+    this.logger.log(`[Batch Retry Failed Posts] Reset ${updatedCount} failed posts to COMPLETED/QUEUED, skipped ${skippedMissingFile} with missing files (scheduleMode: ${scheduleMode}, pageId: ${body?.pageId || 'ALL'})`);
 
     return {
       success: true,
       count: updatedCount,
+      skippedMissingFile,
       message: `Đã đưa ${updatedCount} bài viết lỗi về hàng chờ sẵn sàng đăng và xếp lại lịch thành công.`
+        + (skippedMissingFile > 0 ? ` Bỏ qua ${skippedMissingFile} bài đã mất file trên máy chủ.` : '')
     };
   }
 

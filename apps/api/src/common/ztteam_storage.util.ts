@@ -29,6 +29,39 @@ export function ztteam_getSourceOriginalsPath(...subpaths: string[]): string {
   return path.join(ztteam_getStorageRoot(), 'images', 'source-originals', ...subpaths);
 }
 
+/**
+ * ZTTeam: Đánh dấu bài viết lỗi do mất file media trên máy chủ.
+ * Các bài mang dấu này không kích hoạt "tạm dừng 5 phút" của Page và không được đưa lại hàng chờ khi bấm "Thử lại".
+ */
+export const ZTTEAM_MISSING_FILE_MARKER = '[MISSING_FILE]';
+export const ZTTEAM_LEGACY_MISSING_FILE_PREFIX = 'File ảnh không tồn tại';
+
+/** Đường dẫn tuyệt đối tới file ảnh của bài viết nếu tồn tại, ngược lại trả về null */
+export function ztteam_resolveImageFile(imageId: string, imageUrl?: string | null): string | null {
+  const standard = ztteam_getImagesPath(imageId, 'output.png');
+  if (fs.existsSync(standard)) return standard;
+  if (!imageUrl || imageUrl === 'DELETED') return null;
+
+  let fallback: string;
+  if (imageUrl.startsWith('/storage') || imageUrl.startsWith('storage')) {
+    fallback = path.join(ztteam_getStorageRoot(), imageUrl.replace(/^\/?storage[/\\]?/, ''));
+  } else if (fs.existsSync(imageUrl)) {
+    fallback = imageUrl;
+  } else {
+    fallback = path.join(ztteam_getStorageRoot(), imageUrl.replace(/^[/\\]+/, ''));
+  }
+  return fs.existsSync(fallback) ? fallback : null;
+}
+
+/** Đường dẫn tuyệt đối tới file video của bài viết nếu tồn tại, ngược lại trả về null */
+export function ztteam_resolveVideoFile(videoUrl?: string | null): string | null {
+  if (!videoUrl || videoUrl === 'DELETED') return null;
+  const abs = videoUrl.startsWith('/storage/')
+    ? path.join(ztteam_getStorageRoot(), videoUrl.replace(/^\/storage\//, ''))
+    : path.join(ztteam_getStorageRoot(), videoUrl.replace(/^[/\\]+/, ''));
+  return fs.existsSync(abs) ? abs : null;
+}
+
 export function ztteam_getBgmPath(...subpaths: string[]): string {
   return path.join(ztteam_getStorageRoot(), 'bgm', ...subpaths);
 }

@@ -5,7 +5,15 @@ import { ZTTeamFacebookService } from '../facebook/facebook.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ztteam_getReelsPath, ztteam_getImagesPath, ztteam_getStorageRoot } from '../common/ztteam_storage.util';
+import {
+  ztteam_getReelsPath,
+  ztteam_getImagesPath,
+  ztteam_getStorageRoot,
+  ztteam_resolveImageFile,
+  ztteam_resolveVideoFile,
+  ZTTEAM_MISSING_FILE_MARKER,
+  ZTTEAM_LEGACY_MISSING_FILE_PREFIX,
+} from '../common/ztteam_storage.util';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 import { ztteam_getNewsComment } from '../common/ztteam_news_comment.util';
 
@@ -169,8 +177,21 @@ export class ZTTeamPublisherCron {
             orderBy: { updated_at: 'desc' },
             select: { updated_at: true },
           }),
+          /** Bỏ qua lỗi do mất file media: đó là lỗi dữ liệu nội bộ, không phải Facebook từ chối nên không cần tạm dừng Page */
           this.prisma.ztteam_images.findFirst({
-            where: { page_id: pageId, status: 'FAILED' },
+            where: {
+              page_id: pageId,
+              status: 'FAILED',
+              OR: [
+                { error_log: null },
+                {
+                  NOT: [
+                    { error_log: { startsWith: ZTTEAM_MISSING_FILE_MARKER } },
+                    { error_log: { startsWith: ZTTEAM_LEGACY_MISSING_FILE_PREFIX } },
+                  ],
+                },
+              ],
+            },
             orderBy: { updated_at: 'desc' },
             select: { updated_at: true },
           }),
@@ -274,10 +295,20 @@ export class ZTTeamPublisherCron {
           continue;
         }
 
+        /**
+         * ZTTeam: Loại bỏ ngay các bài đã mất file media trước khi điều phối.
+         * Nếu không, mỗi bài hỏng sẽ chiếm trọn 1 lượt đăng/phút của toàn hệ thống và (vì Page đó lâu chưa đăng
+         * nên luôn được ưu tiên cao nhất) làm các Page khác lỡ khung giờ.
+         */
+        const pageImages = await this.ztteam_filterPublishableImages(
+          pendingImages.filter(i => i.page_id === pageId),
+          page,
+        );
+
         /** 5. Phân loại bài đăng Video Reel và Ảnh cho Page này */
         const pageReelsOld = pendingReels.filter(r => r.page_id === pageId);
-        const pageImagesWithVideo = pendingImages.filter(i => i.page_id === pageId && i.video_url);
-        const pageImagesOnly = pendingImages.filter(i => i.page_id === pageId && !i.video_url);
+        const pageImagesWithVideo = pageImages.filter(i => i.video_url);
+        const pageImagesOnly = pageImages.filter(i => !i.video_url);
 
         /** Tập hợp tất cả các ứng viên Reel */
         const allAvailableReels = [
@@ -388,6 +419,36 @@ export class ZTTeamPublisherCron {
     } finally {
       this.isRunning = false;
     }
+  }
+
+  /**
+   * ZTTeam: Trả về các bài còn đủ file để đăng. Bài mất file ảnh (hoặc mất file video với Page dạng Reel)
+   * được chuyển sang FAILED kèm dấu [MISSING_FILE] để không bị chọn lại và không làm tạm dừng Page.
+   */
+  private async ztteam_filterPublishableImages(images: any[], page: any): Promise<any[]> {
+    const publishable: any[] = [];
+    for (const image of images) {
+      let reason: string | null = null;
+      if (!ztteam_resolveImageFile(image.id, image.image_url)) {
+        reason = 'File ảnh không tồn tại trên máy chủ';
+      } else if (page.post_format === 'reel' && image.video_url && !ztteam_resolveVideoFile(image.video_url)) {
+        reason = 'File video không tồn tại trên máy chủ (Page dạng Reel)';
+      }
+
+      if (!reason) {
+        publishable.push(image);
+        continue;
+      }
+
+      this.logger.warn(`Page ${page.name}: Bỏ qua bài #${image.id} - ${reason}. Đánh dấu FAILED.`);
+      await this.prisma.ztteam_images
+        .update({
+          where: { id: image.id },
+          data: { status: 'FAILED', error_log: `${ZTTEAM_MISSING_FILE_MARKER} ${reason}` },
+        })
+        .catch(() => null);
+    }
+    return publishable;
   }
 
   /**
@@ -659,7 +720,7 @@ export class ZTTeamPublisherCron {
           where: { id: image.id },
           data: {
             status: 'FAILED',
-            error_log: 'File ảnh không tồn tại trên máy chủ (được tạo từ môi trường khác hoặc đã bị xóa)',
+            error_log: `${ZTTEAM_MISSING_FILE_MARKER} File ảnh không tồn tại trên máy chủ (được tạo từ môi trường khác hoặc đã bị xóa)`,
           }
         });
         return;
@@ -711,7 +772,15 @@ export class ZTTeamPublisherCron {
         }
 
         if (!fs.existsSync(absoluteVideoPath)) {
-          this.logger.warn(`Page "${page.name}" cấu hình dạng Reel nhưng file video không tồn tại (${absoluteVideoPath}). Hủy lượt xuất bản.`);
+          this.logger.warn(`Page "${page.name}" cấu hình dạng Reel nhưng file video không tồn tại (${absoluteVideoPath}). Đánh dấu FAILED.`);
+          /** Đánh dấu FAILED để bài này không bị chọn lại ở mọi lượt sau và chặn cả hàng chờ */
+          await this.prisma.ztteam_images.update({
+            where: { id: image.id },
+            data: {
+              status: 'FAILED',
+              error_log: `${ZTTEAM_MISSING_FILE_MARKER} File video không tồn tại trên máy chủ (Page dạng Reel)`,
+            },
+          });
           return;
         }
 

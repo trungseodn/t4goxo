@@ -7,6 +7,7 @@ import { ZTTeamWordpressService } from '../wordpress/wordpress.service';
 import { ZTTeamCrawlerService } from './crawler.service';
 import Parser from 'rss-parser';
 import { ZTTeamContentRejectedException } from '../common/ztteam_content_filter.util';
+import { ztteam_articleSlugKey, ztteam_isPostSitemap, ztteam_parseSitemap } from '../common/ztteam_sitemap.util';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 
 @Injectable()
@@ -16,6 +17,8 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
   private isRunning = false;
   private lastStartedAt = 0;
   private lastAiUnavailableAlertAt = 0;
+  /** Danh sách bài từ sitemap của từng website, giữ 1 giờ để không tải lại file lớn ở mỗi lượt cào */
+  private readonly sitemapCache = new Map<string, { fetchedAt: number; urls: string[] }>();
   private readonly MAX_CRAWL_LOCK_DURATION_MS = 15 * 60 * 1000; /** 15 phút tối đa */
 
   constructor(
@@ -246,10 +249,64 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
     return Array.from(extractedSet).slice(0, 15);
   }
 
+  /**
+   * ZTTeam: Khi các trang danh sách đã hết bài mới, lấy tiếp bài cũ hơn từ sitemap công khai của website.
+   * Chỉ áp dụng khi nguồn là TRANG CHỦ - nguồn là một chuyên mục thì sitemap sẽ kéo về bài ngoài chuyên mục đó.
+   */
+  private async ztteam_findUncrawledFromSitemap(source: any, limit = 15): Promise<string[]> {
+    try {
+      const base = new URL(source.source_url);
+      if (base.pathname.replace(/\/+$/, '') !== '') return [];
+
+      let cached = this.sitemapCache.get(base.origin);
+      if (!cached || Date.now() - cached.fetchedAt > 60 * 60 * 1000) {
+        cached = { fetchedAt: Date.now(), urls: await this.ztteam_fetchSitemapArticles(base) };
+        this.sitemapCache.set(base.origin, cached);
+      }
+      if (cached.urls.length === 0) return [];
+
+      /** Đối chiếu với lịch sử của MỌI nguồn để không lấy lại bài đăng trùng giữa các website cùng hệ thống */
+      const history = await this.prisma.ztteam_crawl_history.findMany({
+        where: { url: { not: 'SYNC_CHECK' } },
+        select: { url: true },
+      });
+      const processed = new Set(history.map(h => ztteam_articleSlugKey(h.url)));
+
+      const result: string[] = [];
+      for (const url of cached.urls) {
+        const key = ztteam_articleSlugKey(url);
+        if (processed.has(key)) continue;
+        processed.add(key);
+        result.push(url);
+        if (result.length >= limit) break;
+      }
+      this.logger.log(`[Sitemap] ${base.hostname}: ${cached.urls.length} bài trong sitemap, lấy ${result.length} bài chưa xử lý.`);
+      return result;
+    } catch (e: any) {
+      this.logger.warn(`[Sitemap] Không đọc được sitemap của ${source.source_url}: ${e.message}`);
+      return [];
+    }
+  }
+
+  private async ztteam_fetchSitemapArticles(base: URL): Promise<string[]> {
+    const root = ztteam_parseSitemap(await this.fetcherService.ztteam_fetchHtml(`${base.origin}/sitemap.xml`));
+    const urls = [...root.urls];
+    for (const child of root.children.filter(ztteam_isPostSitemap).slice(0, 5)) {
+      if (new URL(child).hostname !== base.hostname) continue;
+      try {
+        urls.push(...ztteam_parseSitemap(await this.fetcherService.ztteam_fetchHtml(child)).urls);
+      } catch (e: any) {
+        this.logger.warn(`[Sitemap] Bỏ qua ${child}: ${e.message}`);
+      }
+    }
+    return Array.from(new Set(urls)).filter(url => this.fetcherService.ztteam_isArticleUrl(url, base.hostname));
+  }
+
   private async ztteam_crawlSource(source: any) {
     /** 1. Quét phân trang động linh hoạt (Dynamic Flexible Pagination) */
     const urlsToFetch: string[] = [];
     const maxScanPages = 10; /** Quét tối đa 10 trang lưu trữ */
+    const seenOnPreviousPages = new Set<string>();
 
     for (let p = 1; p <= maxScanPages; p++) {
       const pageUrl = this.ztteam_generatePageUrl(source.source_url, p);
@@ -274,6 +331,13 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         this.logger.log(`[Trang ${p}] Không tìm thấy link bài viết nào (đã hết trang hoặc 404). Kết thúc quét phân trang cho ${source.source_url}.`);
         break;
       }
+
+      /** Website không hỗ trợ /page/N sẽ trả về y hệt trang trước: dừng sớm, không tải lặp lại 10 lần */
+      if (p > 1 && pageArticles.every(url => seenOnPreviousPages.has(url))) {
+        this.logger.log(`[Trang ${p}] Trùng hoàn toàn với các trang trước, ${source.source_url} không hỗ trợ phân trang.`);
+        break;
+      }
+      pageArticles.forEach(url => seenOnPreviousPages.add(url));
 
       /** Kiểm tra lịch sử xem bài nào trên trang này CHƯA được cào */
       const unCrawledOnThisPage: string[] = [];
@@ -306,6 +370,10 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
       } else {
         this.logger.log(`[Trang ${p}] Đã cào hết toàn bộ bài viết (${pageArticles.length}/${pageArticles.length} đã có trong lịch sử). Tự động chuyển sang Trang ${p + 1}...`);
       }
+    }
+
+    if (urlsToFetch.length === 0) {
+      urlsToFetch.push(...await this.ztteam_findUncrawledFromSitemap(source));
     }
 
     if (urlsToFetch.length === 0) {

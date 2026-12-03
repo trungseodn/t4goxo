@@ -226,6 +226,11 @@ export class ZTTeamFetcherService {
         }
       }
 
+      /** Mẫu E: Mã bài viết ngắn ngay dưới /blog/ (ví dụ: /blog/1v3in5f) */
+      if (segments.length === 2 && segments[0].toLowerCase() === 'blog' && /^[a-z0-9]{6,12}$/i.test(lastSegment)) {
+        return true;
+      }
+
       return false;
     } catch {
       return false;

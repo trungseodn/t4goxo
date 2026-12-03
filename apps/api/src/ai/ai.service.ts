@@ -3,6 +3,11 @@ import OpenAI from 'openai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  ztteam_buildHistoryPrompt,
+  ztteam_parseHistoryVerdict,
+  ZTTeamHistoryVerdict,
+} from '../common/ztteam_content_filter.util';
 
 export interface ZTTeamColdCaseResult {
   topLabel: string;
@@ -86,6 +91,60 @@ export class ZTTeamAIService {
     }
 
     throw lastError;
+  }
+
+  /**
+   * ZTTeam: Phân loại bài cào có thuộc chủ đề lịch sử (và là tiếng Anh) hay không.
+   * Thử nhà cung cấp AI đang chọn trước, lỗi thì chuyển sang các nhà cung cấp còn lại.
+   * Ném lỗi nếu không nhà cung cấp nào trả lời hợp lệ - nơi gọi phải coi là CHƯA được duyệt.
+   */
+  async ztteam_classifyHistoryArticle(title: string, content: string): Promise<ZTTeamHistoryVerdict> {
+    const settings = await this.getSettings();
+    const { system, user } = ztteam_buildHistoryPrompt(title, content);
+
+    const callOpenAiCompatible = async (apiKey: string, model: string, baseURL?: string) => {
+      const client = new OpenAI({ apiKey: apiKey.trim(), baseURL, timeout: 30000, maxRetries: 1 });
+      const response = await client.chat.completions.create({
+        model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        response_format: { type: 'json_object' },
+        max_tokens: 400,
+        temperature: 0,
+      });
+      return response.choices[0]?.message?.content || '';
+    };
+
+    const providers: Array<{ name: string; call: () => Promise<string> }> = [];
+    if (settings.deepseekKey?.trim()) {
+      const key = settings.deepseekKey;
+      providers.push({ name: 'deepseek', call: () => callOpenAiCompatible(key, 'deepseek-chat', 'https://api.deepseek.com') });
+    }
+    if (settings.geminiKey?.trim()) {
+      const key = settings.geminiKey.trim();
+      providers.push({
+        name: 'gemini',
+        call: () => this.ztteam_callGeminiWithFallback(key, `${system}\n\n${user}`, { jsonMode: true, temperature: 0, maxTokens: 400 }),
+      });
+    }
+    if (settings.openaiKey?.trim()) {
+      const key = settings.openaiKey;
+      providers.push({ name: 'openai', call: () => callOpenAiCompatible(key, 'gpt-4o-mini') });
+    }
+    providers.sort((a, b) => Number(b.name === settings.activeProvider) - Number(a.name === settings.activeProvider));
+
+    const errors: string[] = [];
+    for (const provider of providers) {
+      try {
+        return ztteam_parseHistoryVerdict(await provider.call());
+      } catch (e: any) {
+        errors.push(`${provider.name}: ${String(e.message).replace(/sk-\S+/g, '***').slice(0, 120)}`);
+        this.logger.warn(`Phân loại chủ đề bằng ${provider.name} thất bại: ${errors[errors.length - 1]}`);
+      }
+    }
+    throw new Error(errors.length > 0 ? errors.join(' | ') : 'chưa cấu hình API key AI nào');
   }
 
   /**

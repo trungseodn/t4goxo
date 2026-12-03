@@ -23,6 +23,12 @@ function ztteam_cronToLabel(cron: string): string {
   return map[cron] || cron;
 }
 
+/** Bài bị bộ lọc nội dung bỏ qua (không phải lỗi) */
+const ztteam_filteredLabels: Record<string, string> = {
+  SKIPPED_OFF_TOPIC: 'Sai chủ đề',
+  SKIPPED_NOT_ENGLISH: 'Không phải tiếng Anh',
+};
+
 export default function WordPressSites() {
   const { sites, isLoading, error, ztteam_fetchSites, ztteam_createSite, ztteam_updateSite, ztteam_deleteSite, ztteam_testConnection } = useWordpressStore();
   const { sources, ztteam_fetchSources, ztteam_createSource, ztteam_updateSource, ztteam_deleteSource, ztteam_toggleSource, ztteam_testScrape } = useCrawlerStore();
@@ -980,12 +986,12 @@ export default function WordPressSites() {
                           </td>
                           <td className="py-3 px-3 text-center">
                             <span className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                              item.status === 'SUCCESS' ? 'text-emerald-400 bg-emerald-500/15' : 'text-red-400 bg-red-500/15'
+                              item.status === 'SUCCESS' ? 'text-emerald-400 bg-emerald-500/15' : ztteam_filteredLabels[item.status] ? 'text-amber-400 bg-amber-500/15' : 'text-red-400 bg-red-500/15'
                             }`}>
                               <span className="material-symbols-outlined text-xs">
-                                {item.status === 'SUCCESS' ? 'check_circle' : 'error'}
+                                {item.status === 'SUCCESS' ? 'check_circle' : ztteam_filteredLabels[item.status] ? 'filter_alt' : 'error'}
                               </span>
-                              {item.status === 'SUCCESS' ? 'Thành công' : 'Thất bại'}
+                              {item.status === 'SUCCESS' ? 'Thành công' : ztteam_filteredLabels[item.status] || 'Thất bại'}
                             </span>
                           </td>
                           <td className="py-3 px-3 text-right text-fb-text-muted text-xs">

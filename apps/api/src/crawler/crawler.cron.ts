@@ -6,6 +6,7 @@ import { ZTTeamFetcherService } from './fetcher.service';
 import { ZTTeamWordpressService } from '../wordpress/wordpress.service';
 import { ZTTeamCrawlerService } from './crawler.service';
 import Parser from 'rss-parser';
+import { ZTTeamContentRejectedException } from '../common/ztteam_content_filter.util';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 
 @Injectable()
@@ -14,6 +15,7 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
   private rssParser: Parser;
   private isRunning = false;
   private lastStartedAt = 0;
+  private lastAiUnavailableAlertAt = 0;
   private readonly MAX_CRAWL_LOCK_DURATION_MS = 15 * 60 * 1000; /** 15 phút tối đa */
 
   constructor(
@@ -386,6 +388,25 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         processedCount++;
         attemptCount++;
       } catch (err: any) {
+        if (err instanceof ZTTeamContentRejectedException) {
+          if (err.code === 'AI_UNAVAILABLE') {
+            /** Chưa xét được chủ đề: không ghi lịch sử để lượt sau xét lại, dừng nguồn này vì các bài sau cũng sẽ lỗi như vậy */
+            this.logger.error(`[LỌC CHỦ ĐỀ] ${err.message} - ${url}`);
+            await this.ztteam_alertAiUnavailable(err.reason);
+            break;
+          }
+
+          /** Sai chủ đề / không phải tiếng Anh: ghi nhận để không xét lại, chuyển ngay sang bài kế tiếp (không tính vào lượt cào) */
+          const status = err.code === 'NOT_ENGLISH' ? 'SKIPPED_NOT_ENGLISH' : 'SKIPPED_OFF_TOPIC';
+          this.logger.log(`[LỌC CHỦ ĐỀ] ${err.message}: "${err.articleTitle}" - ${url}`);
+          await this.prisma.ztteam_crawl_history.upsert({
+            where: { source_id_url: { source_id: source.id, url } },
+            create: { source_id: source.id, url, title: err.articleTitle, status },
+            update: { title: err.articleTitle, status }
+          }).catch((e: any) => this.logger.warn(`Không ghi được lịch sử bài bị lọc ${url}: ${e.message}`));
+          continue;
+        }
+
         /** ZTTeam: Kiểm tra nếu lỗi do vi phạm cổng kiểm duyệt bài viết hoặc bài viết không đủ điều kiện ảnh/nội dung */
         const isConditionUnmet = err.message?.includes('Không phải bài viết hợp lệ') ||
                                  err.message?.includes('Nội dung không đạt tiêu chuẩn bài viết') ||
@@ -470,6 +491,20 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         }
       }
     }
+  }
+
+  /** Báo Telegram khi AI phân loại không hoạt động (tối đa 1 tin mỗi giờ) vì lúc này hệ thống ngừng nhận bài mới */
+  private async ztteam_alertAiUnavailable(reason: string): Promise<void> {
+    if (Date.now() - this.lastAiUnavailableAlertAt < 60 * 60 * 1000) return;
+    this.lastAiUnavailableAlertAt = Date.now();
+    const safeReason = reason.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await Promise.resolve(
+      this.telegramService.ztteam_sendMessage(
+        `⚠️ <b>[TẠM NGỪNG CÀO BÀI]</b>\n` +
+        `AI kiểm tra chủ đề lịch sử không phản hồi nên hệ thống không nhận bài mới. Sẽ tự thử lại ở lượt cào sau.\n` +
+        `Lý do: ${safeReason}`
+      )
+    ).catch(() => {});
   }
 
   /** Update SYNC_CHECK record to mark the last time we checked this source */

@@ -9,6 +9,7 @@ import { ZTTeamHookVideoService } from '../media/hook-video.service';
 import { ztteam_getImagesPath, ztteam_getStorageRoot } from '../common/ztteam_storage.util';
 import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam_news_comment.util';
 import { ZTTeamAIService } from '../ai/ai.service';
+import { ztteam_detectEnglish, ZTTeamContentRejectedException, ZTTeamHistoryVerdict } from '../common/ztteam_content_filter.util';
 
 @Injectable()
 export class ZTTeamCrawlerService {
@@ -23,6 +24,32 @@ export class ZTTeamCrawlerService {
     private readonly storyTestService: ZTTeamStoryTestService,
     private readonly aiService: ZTTeamAIService,
   ) {}
+
+  /**
+   * ZTTeam: Cổng lọc chủ đề & ngôn ngữ. Kiểm tra ngôn ngữ tại chỗ trước (miễn phí), sau đó AI xét chủ đề.
+   * Nếu AI không trả lời được thì KHÔNG cho bài đi qua.
+   */
+  private async ztteam_assertEnglishHistoryArticle(title: string, content: string): Promise<void> {
+    const language = ztteam_detectEnglish(`${title}\n${content}`);
+    if (!language.isEnglish) {
+      throw new ZTTeamContentRejectedException('NOT_ENGLISH', language.reason, title);
+    }
+
+    let verdict: ZTTeamHistoryVerdict;
+    try {
+      verdict = await this.aiService.ztteam_classifyHistoryArticle(title, content);
+    } catch (e: any) {
+      throw new ZTTeamContentRejectedException('AI_UNAVAILABLE', e.message, title);
+    }
+
+    if (!verdict.isEnglish) {
+      throw new ZTTeamContentRejectedException('NOT_ENGLISH', verdict.reason, title);
+    }
+    if (!verdict.isHistory) {
+      throw new ZTTeamContentRejectedException('OFF_TOPIC', verdict.reason, title);
+    }
+    this.logger.log(`[LỌC CHỦ ĐỀ] Nhận bài lịch sử: "${title}" (${verdict.reason})`);
+  }
 
   /**
    * Complete automated story processing pipeline:
@@ -85,6 +112,9 @@ export class ZTTeamCrawlerService {
     if (!validation.isValid) {
       throw new HttpException(`Nội dung không đạt tiêu chuẩn bài viết (${validation.reason})`, HttpStatus.BAD_REQUEST);
     }
+
+    /** 1.0 Chỉ nhận bài TIẾNG ANH thuộc chủ đề LỊCH SỬ - chặn trước khi tải ảnh, đăng WordPress và chia bài cho Fanpage */
+    await this.ztteam_assertEnglishHistoryArticle(storyTitle, cleanContent);
 
     /** 1.1 Tải và lưu trữ ảnh gốc từ website nguồn vào ổ cứng VPS làm bản dự phòng an toàn */
     let sourceBackupImageUrl: string | null = null;

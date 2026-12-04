@@ -97,6 +97,7 @@ ACCEPT (is_history = true) when the article's MAIN subject is set in the past, r
 REJECT (is_history = false) everything else, including:
 - modern-day fiction or drama: family, marriage, inheritance, revenge, workplace, CEO, in-law, "they humiliated me" stories
 - current news, current politics, recent crimes, recent celebrity gossip
+- articles about a celebrity (even a vintage one) whose main focus is their recent health, illness, medical or genetic condition, recent death, funeral, estate, or current private life. Accept a celebrity article only when its main focus is what they did or lived through before about 2005
 - health, recipes, lifestyle, relationships, motivation, religion advice, animals, technology, finance, sports results
 - how-to guides, military or survival manuals, product reviews, quizzes, listicles not about history
 - articles that only mention a past date, a veteran or an old object in passing while the main story is in the present day

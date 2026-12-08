@@ -18,6 +18,7 @@ export class ZTTeamFacebookService {
     return { success: true, timestamp: this.lastBrandingWorkerPingAt };
   }
   private readonly API_VERSION = 'v25.0';
+  private readonly AI_LABEL_API_VERSION = 'v27.0';
 
   constructor(
     private readonly httpService: HttpService,
@@ -1528,6 +1529,57 @@ export class ZTTeamFacebookService {
   }
 
   /**
+   * ZTTeam: Gắn nhãn "Thông tin AI" (AI info) cho bài vừa đăng.
+   * Meta chỉ nhận is_ai_generated khi SỬA bài viết của Page và từ API v27.0 (POST /{page-post-id}),
+   * các lệnh đăng /videos và /photos không có tham số này nên phải gọi ngay sau khi đăng.
+   * Không bao giờ ném lỗi. Trả về true nếu Facebook xác nhận đã gắn.
+   */
+  async ztteam_applyAiLabel(
+    page: { name: string; fb_page_id: string; page_token_encrypted: string },
+    target: { videoId?: string; postId?: string },
+    retryDelaysMs: number[] = [5000, 20000, 60000, 180000],
+  ): Promise<boolean> {
+    const api = `https://graph.facebook.com/${this.AI_LABEL_API_VERSION}`;
+    const token = page.page_token_encrypted;
+    let lastError = 'không có ID bài viết';
+
+    if (target.videoId || target.postId) {
+      for (const delay of retryDelaysMs) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        try {
+          let postId = target.postId;
+          if (!postId) {
+            /** Video vừa tải lên cần vài giây để Facebook tạo bài viết tương ứng */
+            const video = await firstValueFrom(
+              this.httpService.get(`${api}/${target.videoId}`, { params: { fields: 'post_id', access_token: token }, timeout: 20000 })
+            );
+            postId = video.data?.post_id;
+            if (!postId) throw new Error('Facebook chưa tạo xong bài viết cho video');
+          }
+          const fullPostId = String(postId).includes('_') ? String(postId) : `${page.fb_page_id}_${postId}`;
+
+          const res = await firstValueFrom(
+            this.httpService.post(
+              `${api}/${fullPostId}`,
+              new URLSearchParams({ is_ai_generated: 'true', access_token: token }),
+              { timeout: 20000 }
+            )
+          );
+          if (res.data?.success !== true) throw new Error('Facebook không xác nhận');
+
+          this.logger.log(`[Nhãn AI] Đã gắn nhãn AI cho bài ${fullPostId} trên Page ${page.name}`);
+          return true;
+        } catch (error: any) {
+          lastError = error.response?.data?.error?.message || error.message;
+        }
+      }
+    }
+
+    this.logger.error(`[Nhãn AI] KHÔNG gắn được nhãn AI cho bài ${target.postId || target.videoId || '?'} trên Page ${page.name}: ${lastError}`);
+    return false;
+  }
+
+  /**
    * Publish a generated Reel to the Fanpage
    */
   async ztteam_publishReel(pageId: string, videoPath: string, description: string) {
@@ -1554,6 +1606,9 @@ export class ZTTeamFacebookService {
           { headers: form.getHeaders(), maxBodyLength: Infinity }
         )
       );
+
+      /** Chạy nền: lỗi gắn nhãn không được làm hỏng hay đăng lại bài đã lên Facebook */
+      void this.ztteam_applyAiLabel(page, { videoId: response.data?.id });
 
       return response.data;
     } catch (error: any) {
@@ -1592,6 +1647,8 @@ export class ZTTeamFacebookService {
           { headers: form.getHeaders(), maxBodyLength: Infinity }
         )
       );
+
+      void this.ztteam_applyAiLabel(page, { postId: response.data?.post_id });
 
       return response.data.id || response.data.post_id;
     } catch (error: any) {

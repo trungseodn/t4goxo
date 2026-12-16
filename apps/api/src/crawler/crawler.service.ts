@@ -10,6 +10,7 @@ import { ztteam_getImagesPath, ztteam_getStorageRoot } from '../common/ztteam_st
 import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam_news_comment.util';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ztteam_detectEnglish, ZTTeamContentRejectedException, ZTTeamHistoryVerdict } from '../common/ztteam_content_filter.util';
+import { ztteam_pickLeastLoadedPage } from '../common/ztteam_page_balance.util';
 
 @Injectable()
 export class ZTTeamCrawlerService {
@@ -309,24 +310,42 @@ export class ZTTeamCrawlerService {
 
       /** Bài viết hoàn toàn mới chưa từng xuất hiện trên bất kỳ Page nào */
       if (candidatePages.length > 0) {
-        /** Strict Round-Robin: Chọn duy nhất 1 Page lâu nhất chưa nhận bài */
+        /** Cân bằng hàng chờ: Page ít bài chờ đăng nhất nhận bài, bằng nhau thì Page lâu nhất chưa nhận bài */
         let chosenPage = candidatePages[0];
         if (candidatePages.length > 1) {
-          const pageLastAssigned = await Promise.all(
-            candidatePages.map(async (p) => {
-              const lastImage = await this.prisma.ztteam_images.findFirst({
-                where: { page_id: p.id },
-                orderBy: { created_at: 'desc' },
-                select: { created_at: true }
-              });
-              return {
-                page: p,
-                lastTime: lastImage?.created_at ? new Date(lastImage.created_at).getTime() : 0,
-              };
-            })
-          );
-          pageLastAssigned.sort((a, b) => a.lastTime - b.lastTime);
-          chosenPage = pageLastAssigned[0].page;
+          const candidateIds = candidatePages.map((p) => p.id);
+          const [queuedImages, queuedReels, lastAssigned] = await Promise.all([
+            this.prisma.ztteam_images.groupBy({
+              by: ['page_id'],
+              where: { page_id: { in: candidateIds }, is_posted: false, status: { not: 'FAILED' } },
+              _count: { _all: true },
+            }),
+            this.prisma.ztteam_reels.groupBy({
+              by: ['page_id'],
+              where: { page_id: { in: candidateIds }, is_posted: false, status: { not: 'FAILED' } },
+              _count: { _all: true },
+            }),
+            this.prisma.ztteam_images.groupBy({
+              by: ['page_id'],
+              where: { page_id: { in: candidateIds } },
+              _max: { created_at: true },
+            }),
+          ]);
+          const queuedMap = new Map<string, number>();
+          for (const row of [...queuedImages, ...queuedReels]) {
+            if (row.page_id) queuedMap.set(row.page_id, (queuedMap.get(row.page_id) || 0) + row._count._all);
+          }
+          const lastMap = new Map<string, number>();
+          for (const row of lastAssigned) {
+            if (row.page_id && row._max.created_at) lastMap.set(row.page_id, new Date(row._max.created_at).getTime());
+          }
+          const pickedId = ztteam_pickLeastLoadedPage(candidatePages.map((p) => ({
+            pageId: p.id,
+            queued: queuedMap.get(p.id) || 0,
+            lastAssignedAt: lastMap.get(p.id) || 0,
+          })));
+          chosenPage = candidatePages.find((p) => p.id === pickedId) || candidatePages[0];
+          this.logger.log(`[Cân bằng hàng chờ] Page ${chosenPage.name} đang có ${queuedMap.get(chosenPage.id) || 0} bài chờ (ít nhất trong ${candidatePages.length} Page)`);
         }
         targetPages.push(chosenPage);
         this.logger.log(`[Round-Robin Độc Quyền] Gán bài #${wpResult.id} duy nhất cho Page: ${chosenPage.name} (${chosenPage.id})`);

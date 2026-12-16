@@ -35,3 +35,14 @@ describe('ztteam_applyAiLabel', () => {
     expect(s.logger.error).toHaveBeenCalledTimes(2);
   });
 });
+
+import { ztteam_cleanFbCaption } from './facebook.service';
+describe('ztteam_cleanFbCaption', () => {
+  it('removes highlight markers but keeps the text', () => {
+    expect(ztteam_cleanFbCaption('A. [[He died four days later.]] B [[x\ny]] C')).toBe('A. He died four days later. B x\ny C');
+  });
+  it('drops stray brackets left by cut-off text and handles empty input', () => {
+    expect(ztteam_cleanFbCaption('start [[cut off')).toBe('start cut off');
+    expect(ztteam_cleanFbCaption('')).toBe('');
+  });
+});

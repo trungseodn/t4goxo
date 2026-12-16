@@ -6,6 +6,14 @@ import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
 import { firstValueFrom } from 'rxjs';
 
+/**
+ * ZTTeam: Bỏ ký hiệu tô sáng [[...]] (chỉ dùng để tô màu chữ trong video) khỏi caption trước khi gửi lên Facebook.
+ * ai_caption trong DB vẫn giữ nguyên ký hiệu để dựng lại video vẫn tô sáng được.
+ */
+export function ztteam_cleanFbCaption(text: string): string {
+  return (text || '').replace(/\[\[([\s\S]*?)\]\]/g, '$1').replace(/\[\[|\]\]/g, '');
+}
+
 @Injectable()
 export class ZTTeamFacebookService {
   private readonly logger = new Logger(ZTTeamFacebookService.name);
@@ -1596,7 +1604,7 @@ export class ZTTeamFacebookService {
       const fs = require('fs');
       const form = new FormData();
       form.append('access_token', page.page_token_encrypted);
-      form.append('description', description);
+      form.append('description', ztteam_cleanFbCaption(description));
       form.append('source', fs.createReadStream(videoPath));
 
       const response = await firstValueFrom(
@@ -1637,7 +1645,7 @@ export class ZTTeamFacebookService {
       const fs = require('fs');
       const form = new FormData();
       form.append('access_token', page.page_token_encrypted);
-      form.append('message', message);
+      form.append('message', ztteam_cleanFbCaption(message));
       form.append('source', fs.createReadStream(imagePath));
 
       const response = await firstValueFrom(
@@ -3149,9 +3157,9 @@ export class ZTTeamFacebookService {
         access_token: page.page_token_encrypted,
       };
       if (isVideo) {
-        payload.description = message;
+        payload.description = ztteam_cleanFbCaption(message);
       } else {
-        payload.message = message;
+        payload.message = ztteam_cleanFbCaption(message);
       }
 
       const res = await firstValueFrom(

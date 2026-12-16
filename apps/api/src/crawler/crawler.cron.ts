@@ -8,6 +8,7 @@ import { ZTTeamCrawlerService } from './crawler.service';
 import Parser from 'rss-parser';
 import { ZTTeamContentRejectedException } from '../common/ztteam_content_filter.util';
 import { ztteam_articleSlugKey, ztteam_isPostSitemap, ztteam_parseSitemap } from '../common/ztteam_sitemap.util';
+import { ztteam_normalizeMaxScanPages, ztteam_planScanPages } from '../common/ztteam_deep_scan.util';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 
 @Injectable()
@@ -303,14 +304,25 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
   }
 
   private async ztteam_crawlSource(source: any) {
-    /** 1. Quét phân trang động linh hoạt (Dynamic Flexible Pagination) */
+    /** 1. Quét phân trang: trang 1 lấy bài mới, sau đó CÀO SÂU từ trang đã dừng lần trước (mặc định 100 trang, tối đa 1000) */
     const urlsToFetch: string[] = [];
-    const maxScanPages = 10; /** Quét tối đa 10 trang lưu trữ */
+    let sourceRules: any = {};
+    try { sourceRules = JSON.parse(source.extract_rules_json || '{}'); } catch (e) {}
+    const maxScanPages = ztteam_normalizeMaxScanPages(sourceRules.maxScanPages);
+    const savedCursor = Number(sourceRules.deepScanCursor) || 2;
+    const pagesToScan = ztteam_planScanPages(savedCursor, maxScanPages);
+    let nextCursor = pagesToScan.length > 1 ? pagesToScan[1] : 2;
+    let reachedEnd = false;
+    const scanDeadline = Date.now() + 90 * 1000; /** Giữ thời gian cho bước xử lý bài trong giới hạn 5 phút của mỗi nguồn */
     const seenOnPreviousPages = new Set<string>();
 
-    for (let p = 1; p <= maxScanPages; p++) {
+    for (const p of pagesToScan) {
+      if (p > 1 && Date.now() > scanDeadline) {
+        this.logger.log(`[Cào sâu] Hết thời gian quét lượt này ở trang ${p}, lượt sau quét tiếp.`);
+        break;
+      }
       const pageUrl = this.ztteam_generatePageUrl(source.source_url, p);
-      this.logger.log(`[Trang ${p}] Đang quét link bài viết từ nguồn: ${pageUrl}`);
+      this.logger.log(`[Trang ${p}/${maxScanPages}] Đang quét link bài viết từ nguồn: ${pageUrl}`);
 
       let pageArticles: string[] = [];
       try {
@@ -326,15 +338,17 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         pageArticles = [];
       }
 
-      /** Nếu trang không có bài viết nào (404 hoặc đã hết các trang phân trang), dừng quét */
+      /** Trang không có bài (404 hoặc đã hết trang): dừng quét, quay về trang 2 ở vòng cào sâu sau */
       if (pageArticles.length === 0) {
         this.logger.log(`[Trang ${p}] Không tìm thấy link bài viết nào (đã hết trang hoặc 404). Kết thúc quét phân trang cho ${source.source_url}.`);
+        if (p > 1) reachedEnd = true;
         break;
       }
 
-      /** Website không hỗ trợ /page/N sẽ trả về y hệt trang trước: dừng sớm, không tải lặp lại 10 lần */
+      /** Website không hỗ trợ /page/N sẽ trả về y hệt trang trước: dừng sớm */
       if (p > 1 && pageArticles.every(url => seenOnPreviousPages.has(url))) {
-        this.logger.log(`[Trang ${p}] Trùng hoàn toàn với các trang trước, ${source.source_url} không hỗ trợ phân trang.`);
+        this.logger.log(`[Trang ${p}] Trùng hoàn toàn với các trang trước, ${source.source_url} không hỗ trợ phân trang hoặc đã hết trang.`);
+        reachedEnd = true;
         break;
       }
       pageArticles.forEach(url => seenOnPreviousPages.add(url));
@@ -360,16 +374,19 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
       if (unCrawledOnThisPage.length > 0) {
         this.logger.log(`[Trang ${p}] Phát hiện ${unCrawledOnThisPage.length} bài viết MỚI chưa cào từ ${source.source_url}. Bắt đầu xử lý!`);
         urlsToFetch.push(...unCrawledOnThisPage);
-        /** 
-         * NGUYÊN TẮC:
-         * - Nếu Trang 1 có bài mới: Cào ngay bài mới của Trang 1, dừng quét (break).
-         * - Nếu Trang 1 đã cào hết (100% trong history): Vòng lặp tự động sang Trang 2, Trang 3...
-         * - Khi tìm thấy trang có bài chưa cào, dừng quét để cào trang đó trước.
-         */
+        /** Trang còn bài chưa cào: lượt sau quay lại đúng trang này */
+        if (p > 1) nextCursor = p;
         break;
-      } else {
-        this.logger.log(`[Trang ${p}] Đã cào hết toàn bộ bài viết (${pageArticles.length}/${pageArticles.length} đã có trong lịch sử). Tự động chuyển sang Trang ${p + 1}...`);
       }
+
+      this.logger.log(`[Trang ${p}] Đã cào hết toàn bộ bài viết (${pageArticles.length}/${pageArticles.length} đã có trong lịch sử). Chuyển sang trang tiếp theo...`);
+      if (p > 1) nextCursor = p + 1;
+    }
+
+    /** Hết trang hoặc chạm giới hạn quét sâu: vòng sau bắt đầu lại từ trang 2 */
+    if (reachedEnd || nextCursor > maxScanPages) nextCursor = 2;
+    if (nextCursor !== savedCursor) {
+      await this.ztteam_saveDeepScanCursor(source.id, nextCursor);
     }
 
     if (urlsToFetch.length === 0) {
@@ -573,6 +590,20 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         `Lý do: ${safeReason}`
       )
     ).catch(() => {});
+  }
+
+  /** Lưu trang cào sâu tiếp theo của nguồn (đọc lại cấu hình mới nhất để không ghi đè thay đổi của người dùng) */
+  private async ztteam_saveDeepScanCursor(sourceId: string, cursor: number): Promise<void> {
+    try {
+      const fresh = await this.prisma.ztteam_crawl_sources.findUnique({ where: { id: sourceId }, select: { extract_rules_json: true } });
+      if (!fresh) return;
+      let rules: any = {};
+      try { rules = JSON.parse(fresh.extract_rules_json || '{}'); } catch (e) {}
+      rules.deepScanCursor = cursor;
+      await this.prisma.ztteam_crawl_sources.update({ where: { id: sourceId }, data: { extract_rules_json: JSON.stringify(rules) } });
+    } catch (e: any) {
+      this.logger.warn(`Không lưu được vị trí cào sâu của nguồn ${sourceId}: ${e.message}`);
+    }
   }
 
   /** Update SYNC_CHECK record to mark the last time we checked this source */

@@ -11,6 +11,7 @@ import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ztteam_detectEnglish, ZTTeamContentRejectedException, ZTTeamHistoryVerdict } from '../common/ztteam_content_filter.util';
 import { ztteam_pickLeastLoadedPage } from '../common/ztteam_page_balance.util';
+import { ztteam_normalizeMaxScanPages } from '../common/ztteam_deep_scan.util';
 
 @Injectable()
 export class ZTTeamCrawlerService {
@@ -636,12 +637,13 @@ export class ZTTeamCrawlerService {
     };
   }
 
-  async ztteam_createSource(siteId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean }) {
+  async ztteam_createSource(siteId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; maxScanPages?: number }) {
     try {
       const extractRules = {
         addLinkToComment: data.addLinkToComment !== undefined ? data.addLinkToComment : true,
         batchSize: data.batchSize ? Math.max(1, Math.min(10, Number(data.batchSize))) : 1,
         keepContentImages: data.keepContentImages !== undefined ? Boolean(data.keepContentImages) : true,
+        maxScanPages: ztteam_normalizeMaxScanPages(data.maxScanPages),
       };
       return await this.prisma.ztteam_crawl_sources.create({
         data: {
@@ -659,7 +661,7 @@ export class ZTTeamCrawlerService {
     }
   }
 
-  async ztteam_updateSource(sourceId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean }) {
+  async ztteam_updateSource(sourceId: string, data: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; maxScanPages?: number }) {
     const existing = await this.prisma.ztteam_crawl_sources.findUnique({ where: { id: sourceId } });
     let extractRules: any = {};
     try {
@@ -677,6 +679,9 @@ export class ZTTeamCrawlerService {
     }
     if (data.keepContentImages !== undefined) {
       extractRules.keepContentImages = Boolean(data.keepContentImages);
+    }
+    if (data.maxScanPages !== undefined) {
+      extractRules.maxScanPages = ztteam_normalizeMaxScanPages(data.maxScanPages);
     }
 
     return this.prisma.ztteam_crawl_sources.update({

@@ -57,6 +57,8 @@ export default function WordPressSites() {
   const [frequencyCron, setFrequencyCron] = useState('0 */6 * * *');
   const [batchSize, setBatchSize] = useState<number>(1);
   const [keepContentImages, setKeepContentImages] = useState(true);
+  /** Cào sâu: số trang danh sách tối đa quét lùi về bài cũ (mặc định 100, tối đa 1000) */
+  const [maxScanPages, setMaxScanPages] = useState<number>(100);
 
   /** Fanpages state */
   const [pages, setPages] = useState<any[]>([]);
@@ -216,6 +218,7 @@ export default function WordPressSites() {
     setFrequencyCron('0 */6 * * *');
     setBatchSize(1);
     setKeepContentImages(true);
+    setMaxScanPages(100);
   };
 
   const ztteam_handleEditSource = (source: CrawlSource) => {
@@ -228,9 +231,11 @@ export default function WordPressSites() {
       const rules = JSON.parse(source.extract_rules_json || '{}');
       setBatchSize(rules.batchSize ? Number(rules.batchSize) : 1);
       setKeepContentImages(rules.keepContentImages !== false);
+      setMaxScanPages(rules.maxScanPages ? Number(rules.maxScanPages) : 100);
     } catch (e) {
       setBatchSize(1);
       setKeepContentImages(true);
+      setMaxScanPages(100);
     }
   };
 
@@ -238,14 +243,14 @@ export default function WordPressSites() {
     e.preventDefault();
     try {
       if (editingSourceId) {
-        await ztteam_updateSource(editingSourceId, { sourceUrl, sourceCategory, frequencyCron, batchSize, keepContentImages });
+        await ztteam_updateSource(editingSourceId, { sourceUrl, sourceCategory, frequencyCron, batchSize, keepContentImages, maxScanPages });
         ztteam_showToast('Cập nhật website nguồn thành công', 'success');
       } else {
         const urls = sourceUrl.split('\n').map(u => u.trim()).filter(u => u);
         let successCount = 0;
         for (const url of urls) {
           try {
-            await ztteam_createSource(siteId, { sourceUrl: url, sourceCategory, frequencyCron, batchSize, keepContentImages });
+            await ztteam_createSource(siteId, { sourceUrl: url, sourceCategory, frequencyCron, batchSize, keepContentImages, maxScanPages });
             successCount++;
           } catch (e) {
             console.error(`Failed to add source ${url}`, e);
@@ -704,6 +709,19 @@ export default function WordPressSites() {
                                 />
                                 <p className="mt-1.5 text-[11px] text-fb-text-muted">Khuyên dùng 1 bài để tiết kiệm API AI và tránh quá tải.</p>
                               </div>
+                              <div>
+                                <label className="text-xs font-bold text-fb-text-muted mb-1.5 block uppercase tracking-wider">Cào sâu tối đa (trang)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={1000}
+                                  value={maxScanPages}
+                                  onChange={(e) => setMaxScanPages(Math.max(1, Math.min(1000, parseInt(e.target.value) || 100)))}
+                                  className="w-full py-2.5 px-4 rounded-full bg-fb-surface text-fb-text text-xs placeholder:text-fb-text-muted/60 focus:outline-none focus:ring-2 focus:ring-fb-blue"
+                                  required
+                                />
+                                <p className="mt-1.5 text-[11px] text-fb-text-muted">Khi trang đầu đã cào hết, quét lùi về các trang cũ (/page/2, /page/3...) để lấy thêm bài. Mặc định 100, tối đa 1000.</p>
+                              </div>
 
                               <div className="md:col-span-2">
                                 <label className="flex items-center justify-between p-3.5 bg-fb-surface rounded-2xl cursor-pointer border border-white/5">
@@ -794,6 +812,19 @@ export default function WordPressSites() {
                                         return r.batchSize || 1;
                                       } catch (e) { return 1; }
                                     })()} bài
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[9px] text-fb-text-muted uppercase tracking-wider font-extrabold block">CÀO SÂU</span>
+                                  <span className="font-bold text-violet-400 truncate block">
+                                    {(() => {
+                                      try {
+                                        const r = JSON.parse(source.extract_rules_json || '{}');
+                                        const max = Number(r.maxScanPages) || 100;
+                                        const at = Number(r.deepScanCursor) || 2;
+                                        return `Trang ${Math.min(at, max)}/${max}`;
+                                      } catch (e) { return 'Trang 2/100'; }
+                                    })()}
                                   </span>
                                 </div>
                                 <div>

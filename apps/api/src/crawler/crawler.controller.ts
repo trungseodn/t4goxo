@@ -34,7 +34,7 @@ export class ZTTeamCrawlerController {
   @Post('sites/:siteId/sources')
   ztteam_createSource(
     @Param('siteId') siteId: string,
-    @Body() body: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean }
+    @Body() body: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; maxScanPages?: number }
   ) {
     return this.crawlerService.ztteam_createSource(siteId, body);
   }
@@ -47,7 +47,7 @@ export class ZTTeamCrawlerController {
   @Patch('sources/:sourceId/edit')
   ztteam_updateSource(
     @Param('sourceId') sourceId: string,
-    @Body() body: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean }
+    @Body() body: { sourceUrl: string; sourceCategory: string; frequencyCron: string; addLinkToComment?: boolean; batchSize?: number; keepContentImages?: boolean; maxScanPages?: number }
   ) {
     return this.crawlerService.ztteam_updateSource(sourceId, body);
   }

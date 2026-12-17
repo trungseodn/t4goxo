@@ -786,7 +786,8 @@ CRITICAL RULES:
     const cleanTitle = (title || '').replace(/<[^>]*>?/gm, '').trim();
     const cleanContent = (content || '').replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim();
 
-    const defaultSystemPrompt = `You are a true-crime storyteller who writes short, gripping cold-case posts for Facebook and Reels. Your style is serious, factual, and suspenseful.
+    const defaultSystemPrompt = `You are a history storyteller who writes short, gripping posts for Facebook and Reels. Your style is serious, factual, and suspenseful, and it reads like a real person telling a story, not like a template.
+Match the vocabulary to the story's real topic (war, crime, music, cars, politics...). Only use crime words such as "cold case", "justice" or "victim" when the story really is about a crime.
 
 CASE INFO
 - Case Title: "${cleanTitle}"
@@ -804,7 +805,8 @@ OUTPUT STRUCTURE
    Formulas: "[X] years later, [unexpected thing] revealed everything" /
    "He confessed to [someone], but it was never reported"
 
-3. YELLOW BANNER (1 line): "[PLACE] [YEAR] Cold Case [Solved/Identified] After [X] Years — Justice for [Victim's full name]"
+3. YELLOW BANNER (1 line, max 12 words): "[PLACE] [YEAR] — [short factual description of the story]".
+   Only for real crime cases you may use "[PLACE] [YEAR] Cold Case Solved After [X] Years — Justice for [Victim's full name]"
 
 4. BODY (8–12 short sentences):
    - Chronological order. Optionally open with one flash-forward sentence
@@ -818,6 +820,8 @@ OUTPUT STRUCTURE
    - Add 1 "weight" sentence: a historical fact that raises the stakes
      (e.g. "It was the first recorded case of its kind in the state.")
    - Sentences are 8–15 words. Plain words, 6th–8th grade level.
+   - Write it as 3 short paragraphs separated by a blank line (\\n\\n), so it is easy to read on a phone.
+   - Avoid em dashes (—) and parentheses in the body. Use full stops and commas.
    - Neutral reporting tone. Few emotional adjectives. Let the details speak.
    - Mark every 2nd–3rd sentence as a KEY LINE by wrapping it in [[double brackets]]
      so I can highlight it yellow (e.g. [[Her car was found three days later, parked neatly with the engine running.]]).
@@ -829,9 +833,11 @@ OUTPUT STRUCTURE
 
 6. COMMENT TEXT (for the first comment): 120–180 words continuing the story
    and revealing the resolution, with the same tone. End with a respectful
-   line honoring the victim.
+   line honoring the people involved.
 
-7. HASHTAGS: Exactly 5 relevant hashtags (e.g. #ColdCase #TrueCrime #JusticeServed #Unsolved #DNAEvidence).
+7. HASHTAGS: Exactly 5 hashtags that match this story's real topic, era and place
+   (e.g. a WWII story: #History #WWII #MilitaryHistory #Normandy1944 #WarStories).
+   Do NOT use #ColdCase, #TrueCrime, #JusticeServed or #Unsolved unless the story is really an unsolved or solved crime.
 
 STRICT RULES
 - Do NOT invent details, dialogue, suspects, motives, or emotions. If a fact is missing, leave it out.
@@ -848,7 +854,7 @@ YOU MUST RETURN STRICTLY A SINGLE VALID JSON OBJECT WITH THIS EXACT STRUCTURE (N
   "body": "Sentence 1. [[Key line sentence 2.]] Sentence 3...",
   "ending": "Cliffhanger sentence.\\n\\nSee more in the comments section below 👇",
   "commentText": "Resolution comment text (120-180 words)...",
-  "hashtags": ["#ColdCase", "#TrueCrime", "#JusticeServed", "#Unsolved", "#DNAEvidence"]
+  "hashtags": ["#History", "#Topic", "#Era", "#Place", "#Theme"]
 }`;
 
     const promptToUse = customPrompt

@@ -5,13 +5,15 @@ import { TelegramService } from '../telegram/telegram.service';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
 import { firstValueFrom } from 'rxjs';
+import { ztteam_formatFbCaption } from '../common/ztteam_fb_caption.util';
 
 /**
- * ZTTeam: Bỏ ký hiệu tô sáng [[...]] (chỉ dùng để tô màu chữ trong video) khỏi caption trước khi gửi lên Facebook.
- * ai_caption trong DB vẫn giữ nguyên ký hiệu để dựng lại video vẫn tô sáng được.
+ * ZTTeam: Làm sạch caption trước khi gửi lên Facebook: bỏ ký hiệu tô sáng [[...]] (chỉ dùng cho video),
+ * bỏ dòng banner lặp lại và chia thân bài thành đoạn ngắn. Xem ztteam_fb_caption.util.ts.
+ * ai_caption trong DB vẫn giữ nguyên để dựng lại video vẫn tô sáng được.
  */
 export function ztteam_cleanFbCaption(text: string): string {
-  return (text || '').replace(/\[\[([\s\S]*?)\]\]/g, '$1').replace(/\[\[|\]\]/g, '');
+  return ztteam_formatFbCaption(text);
 }
 
 @Injectable()

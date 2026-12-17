@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useUIStore } from '../stores/uiStore';
 import api from '../services/api';
+import { ztteam_cleanCaption } from '../utils/stringUtils';
 
 export interface ZTTeamAIPostCardProps {
   item: any;
@@ -176,7 +177,7 @@ export default function ZTTeamAIPostCard({
     }
   };
 
-  const storyContent = captionText || item.ai_caption || item.final_caption || item.wp_post_title || 'Nội dung trích đoạn bài viết...';
+  const storyContent = ztteam_cleanCaption(captionText || item.ai_caption || item.final_caption || item.wp_post_title) || 'Nội dung trích đoạn bài viết...';
   const commentContent = firstCommentText || item.ai_first_comment || (item.wp_post_url ? `Full story: ${item.wp_post_url}` : 'Chưa có link bài viết');
   const displayTime = item.updated_at || item.created_at;
 

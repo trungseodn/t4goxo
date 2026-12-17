@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useUIStore } from '../stores/uiStore';
-import { ztteam_decodeHtmlEntity } from '../utils/stringUtils';
+import { ztteam_decodeHtmlEntity, ztteam_cleanCaption } from '../utils/stringUtils';
 
 export default function ImageFactory() {
   const [images, setImages] = useState<any[]>([]);
@@ -225,7 +225,7 @@ export default function ImageFactory() {
               const utmCampaign = slugify(image.page?.name || 'page');
               const trackingLink = image.wp_post_url ? `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
 
-              let captionText = image.ai_caption || image.wp_post_title || '';
+              let captionText = ztteam_cleanCaption(image.ai_caption || image.wp_post_title);
               if (image.wp_post_url && image.page?.add_link_to_caption) {
                 const prefixes = [
                   'Discover more here:',

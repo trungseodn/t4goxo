@@ -3,7 +3,7 @@ import { useWordpressStore } from '../stores/wordpressStore';
 import { useCrawlerStore } from '../stores/crawlerStore';
 import type { CrawlSource } from '../stores/crawlerStore';
 import { useUIStore } from '../stores/uiStore';
-import { ztteam_decodeHtmlEntity } from '../utils/stringUtils';
+import { ztteam_decodeHtmlEntity, ztteam_cleanCaption } from '../utils/stringUtils';
 import api from '../services/api';
 import CustomDropdown from '../components/CustomDropdown';
 /** Cron value → human-readable label */
@@ -1127,7 +1127,7 @@ export default function WordPressSites() {
                         <div className="space-y-1">
                           <span className="text-[10px] font-black text-fb-text-muted uppercase tracking-wider block">Nội dung bài đăng Fanpage (Title VIẾT HOA + Part 1)</span>
                           <pre className="bg-fb-surface-hover/50 p-3 rounded-xl text-xs text-fb-text font-sans whitespace-pre-wrap max-h-[180px] overflow-y-auto custom-scrollbar border border-white/5">
-                            {autoResult.fanpageCaption}
+                            {ztteam_cleanCaption(autoResult.fanpageCaption)}
                           </pre>
                         </div>
 

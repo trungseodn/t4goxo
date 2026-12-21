@@ -8,6 +8,14 @@ import {
   ztteam_parseHistoryVerdict,
   ZTTeamHistoryVerdict,
 } from '../common/ztteam_content_filter.util';
+import {
+  ztteam_buildExtractTopicPrompt,
+  ztteam_parseExtractTopicResult,
+  ztteam_buildBatchTopicMatchPrompt,
+  ztteam_parseBatchTopicMatchResult,
+  ZTTeamViralTopic,
+  ZTTeamBatchTopicMatchItem,
+} from '../common/ztteam_topic_filter.util';
 
 export interface ZTTeamColdCaseResult {
   topLabel: string;
@@ -145,6 +153,94 @@ export class ZTTeamAIService {
       }
     }
     throw new Error(errors.length > 0 ? errors.join(' | ') : 'chưa cấu hình API key AI nào');
+  }
+
+  /**
+   * ZTTeam: Gọi AI trả về JSON với cơ chế fallback đa nhà cung cấp (activeProvider trước -> các key còn lại)
+   */
+  private async ztteam_callJsonWithProviderFallback(
+    system: string,
+    user: string,
+    maxTokens: number = 800,
+  ): Promise<string> {
+    const settings = await this.getSettings();
+
+    const callOpenAiCompatible = async (apiKey: string, model: string, baseURL?: string) => {
+      const client = new OpenAI({ apiKey: apiKey.trim(), baseURL, timeout: 30000, maxRetries: 1 });
+      const response = await client.chat.completions.create({
+        model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        response_format: { type: 'json_object' },
+        max_tokens: maxTokens,
+        temperature: 0.1,
+      });
+      return response.choices[0]?.message?.content || '';
+    };
+
+    const providers: Array<{ name: string; call: () => Promise<string> }> = [];
+    if (settings.deepseekKey?.trim()) {
+      const key = settings.deepseekKey;
+      providers.push({ name: 'deepseek', call: () => callOpenAiCompatible(key, 'deepseek-chat', 'https://api.deepseek.com') });
+    }
+    if (settings.geminiKey?.trim()) {
+      const key = settings.geminiKey.trim();
+      providers.push({
+        name: 'gemini',
+        call: () => this.ztteam_callGeminiWithFallback(key, `${system}\n\n${user}`, { jsonMode: true, temperature: 0.1, maxTokens }),
+      });
+    }
+    if (settings.openaiKey?.trim()) {
+      const key = settings.openaiKey;
+      providers.push({ name: 'openai', call: () => callOpenAiCompatible(key, 'gpt-4o-mini') });
+    }
+    providers.sort((a, b) => Number(b.name === settings.activeProvider) - Number(a.name === settings.activeProvider));
+
+    const errors: string[] = [];
+    for (const provider of providers) {
+      try {
+        const raw = await provider.call();
+        if (raw && raw.trim()) return raw;
+        throw new Error('empty response');
+      } catch (e: any) {
+        errors.push(`${provider.name}: ${String(e.message).replace(/sk-\S+/g, '***').slice(0, 120)}`);
+        this.logger.warn(`[Topic AI] ${provider.name} thất bại: ${errors[errors.length - 1]}`);
+      }
+    }
+    throw new Error(errors.length > 0 ? errors.join(' | ') : 'chưa cấu hình API key AI nào');
+  }
+
+  /**
+   * ZTTeam: Trích xuất chủ đề cụ thể + bộ từ khóa ngữ nghĩa từ video đang cắn đề xuất trên Fanpage
+   */
+  async ztteam_extractVideoTopic(title: string, description?: string | null): Promise<ZTTeamViralTopic> {
+    const { system, user } = ztteam_buildExtractTopicPrompt(title, description);
+    const raw = await this.ztteam_callJsonWithProviderFallback(system, user, 600);
+    return ztteam_parseExtractTopicResult(raw);
+  }
+
+  /**
+   * ZTTeam: Phân loại ngữ nghĩa hàng loạt tối đa 30 bài viết/video so với chủ đề đang cắn đề xuất
+   * Trả về mảng rỗng nếu AI tạm thời lỗi để hệ thống fallback mượt sang lọc từ khóa.
+   */
+  async ztteam_batchClassifyTopicMatches(
+    viralTopic: ZTTeamViralTopic,
+    candidates: Array<{ id: string; title: string; excerpt?: string | null }>,
+  ): Promise<ZTTeamBatchTopicMatchItem[]> {
+    if (!viralTopic || !candidates || candidates.length === 0) {
+      return [];
+    }
+    const batch = candidates.slice(0, 30);
+    try {
+      const { system, user } = ztteam_buildBatchTopicMatchPrompt(viralTopic, batch);
+      const raw = await this.ztteam_callJsonWithProviderFallback(system, user, 1600);
+      return ztteam_parseBatchTopicMatchResult(raw);
+    } catch (err: any) {
+      this.logger.warn(`[Topic AI] Phân loại hàng loạt ${batch.length} bài thất bại (fallback sang từ khóa): ${err.message}`);
+      return [];
+    }
   }
 
   /**

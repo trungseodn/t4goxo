@@ -5,6 +5,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ZTTeamRenderProcessor } from './render.processor';
 import { ZTTeamWordpressService } from '../wordpress/wordpress.service';
 import { ZTTeamHookVideoService } from '../media/hook-video.service';
+import {
+  ztteam_extractPageViralTopic,
+  ztteam_prioritizeCandidatesByTopic,
+} from '../common/ztteam_topic_filter.util';
 
 @Injectable()
 export class ZTTeamRenderCron implements OnApplicationBootstrap {
@@ -70,14 +74,15 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
 
   /**
    * ZTTeam: Tự động nhặt các bài viết CHƯA ĐĂNG có video_status = 'PENDING' để Render Video Hook 10s
-   * Tối đa 2 video mỗi phút để chạy ngầm êm ái, không làm quá tải CPU/RAM trên VPS
+   * Tối đa 3 bài từ 3 Page khác nhau mỗi phút, ưu tiên render bài khớp chủ đề đang cắn đề xuất trước.
    */
   private async ztteam_autoRenderPendingVideos() {
     try {
       /** ZTTeam: Chỉ tự động render Hook Video cho các Page cấu hình hook_image hoặc text_story. TUYỆT ĐỐI không chạm vào bài của Page Muse! */
-      const pendingImages = await this.prisma.ztteam_images.findMany({
+      const allPendingImages = await this.prisma.ztteam_images.findMany({
         where: {
           video_status: 'PENDING',
+          is_posted: false,
           OR: [
             { page_id: null },
             {
@@ -88,10 +93,35 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
           ],
         },
         include: { page: true },
-        distinct: ['page_id'],
         orderBy: { created_at: 'asc' },
-        take: 3,
+        take: 60,
       });
+
+      if (allPendingImages.length === 0) return;
+
+      /** Gom theo từng Page (giữ cân bằng cross-page) và ưu tiên bài khớp chủ đề đề xuất của Page đó */
+      const groupedByPage = new Map<string, any[]>();
+      for (const img of allPendingImages) {
+        const key = img.page_id || '__MANUAL__';
+        if (!groupedByPage.has(key)) groupedByPage.set(key, []);
+        groupedByPage.get(key)!.push(img);
+      }
+
+      const pendingImages: any[] = [];
+      for (const [, pageImgs] of groupedByPage.entries()) {
+        if (pendingImages.length >= 3) break;
+        const page = pageImgs[0]?.page;
+        const viralTopic = ztteam_extractPageViralTopic(page);
+        const prioritized = ztteam_prioritizeCandidatesByTopic(pageImgs, viralTopic, (item) => ({
+          title: item.wp_post_title,
+          caption: item.ai_caption,
+          topicLabel: item.topic_label,
+          topicKeywords: item.topic_keywords,
+        }));
+        if (prioritized.items[0]) {
+          pendingImages.push(prioritized.items[0]);
+        }
+      }
 
       if (pendingImages.length === 0) return;
 
@@ -143,11 +173,17 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
         /** Using owner_user_id from page to authenticate with WP */
         const posts = await this.wordpressService.ztteam_getPosts(source.target_site_id, page.owner_user_id, source.target_category_id, source.target_tags);
         
-        /** Process oldest first (FIFO) so chronological order is maintained on Fanpage */
+        /** Process oldest first (FIFO), with soft priority for posts matching the page's viral topic */
         const reversedPosts = [...posts].reverse();
+        const pageViralTopic = ztteam_extractPageViralTopic(page);
+        const prioritizedPosts = ztteam_prioritizeCandidatesByTopic(reversedPosts, pageViralTopic, (p: any) => ({
+          title: p.title,
+          caption: p.excerpt || p.content?.slice(0, 600),
+        }));
 
-        for (const post of reversedPosts) {
+        for (const entry of prioritizedPosts.matches) {
           if (processedCount >= batchSize) break;
+          const post = entry.item;
 
           /** Check age */
           const postDate = new Date(post.date);
@@ -218,6 +254,8 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
               wp_post_url: post.link,
               template_id: page.default_reel_template_id || 'default',
               status: 'QUEUED',
+              topic_label: entry.match.matched && pageViralTopic ? pageViralTopic.topic : null,
+              topic_keywords: entry.match.matched ? entry.match.matchedKeywords : [],
             },
           });
 

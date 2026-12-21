@@ -6,6 +6,10 @@ import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
 import { firstValueFrom } from 'rxjs';
 import { ztteam_formatFbCaption } from '../common/ztteam_fb_caption.util';
+import {
+  ztteam_extractPageViralTopic,
+  ztteam_prioritizeCandidatesByTopic,
+} from '../common/ztteam_topic_filter.util';
 
 /**
  * ZTTeam: Làm sạch caption trước khi gửi lên Facebook: bỏ ký hiệu tô sáng [[...]] (chỉ dùng cho video),
@@ -599,10 +603,33 @@ export class ZTTeamFacebookService {
       nextPublishTime = ztteam_foundTime;
     }
 
-    const nextReelToPublish = await this.prisma.ztteam_reels.findFirst({
-      where: { page_id: page.id, status: 'COMPLETED', is_posted: false },
-      orderBy: { created_at: 'asc' }
-    });
+    const [pendingReels, pendingImages] = await Promise.all([
+      this.prisma.ztteam_reels.findMany({
+        where: { page_id: page.id, status: 'COMPLETED', is_posted: false },
+        orderBy: { created_at: 'asc' },
+        take: 30,
+        select: { wp_post_title: true, ai_caption: true, topic_label: true, topic_keywords: true },
+      }),
+      this.prisma.ztteam_images.findMany({
+        where: { page_id: page.id, status: 'COMPLETED', is_posted: false },
+        orderBy: { created_at: 'asc' },
+        take: 30,
+        select: { wp_post_title: true, ai_caption: true, video_url: true, topic_label: true, topic_keywords: true },
+      }),
+    ]);
+
+    const viralTopic = ztteam_extractPageViralTopic(page);
+    const nextCandidates = [
+      ...pendingReels,
+      ...pendingImages.filter((i) => (page.post_format === 'reel' ? Boolean(i.video_url) : true)),
+    ];
+    const prioritizedNext = ztteam_prioritizeCandidatesByTopic(nextCandidates, viralTopic, (item) => ({
+      title: item.wp_post_title,
+      caption: item.ai_caption,
+      topicLabel: item.topic_label,
+      topicKeywords: item.topic_keywords,
+    }));
+    const nextToPublish = prioritizedNext.items[0] || null;
 
     let templateName = null;
     if (page.default_reel_template_id) {
@@ -619,7 +646,7 @@ export class ZTTeamFacebookService {
       lastPublishTime,
       lastPostTitle,
       nextPublishTime,
-      nextVideoTitle: nextReelToPublish ? (nextReelToPublish.wp_post_title || 'Video AI') : null,
+      nextVideoTitle: nextToPublish ? (nextToPublish.wp_post_title || 'Video AI') : null,
       templateName
     };
   }
@@ -761,6 +788,10 @@ export class ZTTeamFacebookService {
         brandingError: (p as any).branding_error || null,
         hasCustomAvatar: !!(p as any).branding_avatar_url,
         hasCustomCover: !!(p as any).branding_cover_url,
+        topicPriorityEnabled: (p as any).topic_priority_enabled !== false,
+        detectedViralTopic: (p as any).detected_viral_topic || null,
+        detectedViralTopicVi: (p as any).detected_viral_topic_vi || null,
+        detectedViralPostViews: Number((p as any).detected_viral_post_views) || 0,
         /** We do not send accessToken back to frontend for security */
       };
     }));
@@ -845,6 +876,16 @@ export class ZTTeamFacebookService {
       ai_caption_length: page.ai_caption_length,
       ai_custom_prompt: page.ai_custom_prompt,
       voice_speed: page.voice_speed,
+      topic_priority_enabled: (page as any).topic_priority_enabled !== undefined ? (page as any).topic_priority_enabled : true,
+      topic_viral_min_views: (page as any).topic_viral_min_views !== undefined ? (page as any).topic_viral_min_views : 1000,
+      topic_lookback_days: (page as any).topic_lookback_days !== undefined ? (page as any).topic_lookback_days : 14,
+      detected_viral_topic: (page as any).detected_viral_topic || null,
+      detected_viral_topic_vi: (page as any).detected_viral_topic_vi || null,
+      detected_viral_keywords: (page as any).detected_viral_keywords || [],
+      detected_viral_post_id: (page as any).detected_viral_post_id || null,
+      detected_viral_post_title: (page as any).detected_viral_post_title || null,
+      detected_viral_post_views: Number((page as any).detected_viral_post_views) || 0,
+      detected_viral_updated_at: (page as any).detected_viral_updated_at || null,
       last_render_time: times.lastRenderTime,
       next_render_time: times.nextRenderTime,
       last_publish_time: times.lastPublishTime,
@@ -909,6 +950,9 @@ export class ZTTeamFacebookService {
       ai_caption_length: config.ai_caption_length,
       ai_custom_prompt: config.ai_custom_prompt,
       voice_speed: config.voice_speed,
+      ...(config.topic_priority_enabled !== undefined ? { topic_priority_enabled: Boolean(config.topic_priority_enabled) } : {}),
+      ...(config.topic_viral_min_views !== undefined ? { topic_viral_min_views: Math.max(100, Number(config.topic_viral_min_views) || 1000) } : {}),
+      ...(config.topic_lookback_days !== undefined ? { topic_lookback_days: Math.max(1, Math.min(60, Number(config.topic_lookback_days) || 14)) } : {}),
     };
 
     /** ZTTeam: Nếu người dùng bật lại tự động đăng, khôi phục token_status về active để xóa cảnh báo */

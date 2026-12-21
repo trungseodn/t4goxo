@@ -16,6 +16,8 @@ export interface ZTTeamAIPostCardProps {
   onQueueVideo?: (item: any) => void;
   onUseOriginalImage?: (item: any) => void;
   onMarkPosted?: (item: any) => void;
+  isTopicPriority?: boolean;
+  priorityTopicLabel?: string;
 }
 
 /**
@@ -40,6 +42,8 @@ export default function ZTTeamAIPostCard({
   onQueueVideo,
   onUseOriginalImage,
   onMarkPosted,
+  isTopicPriority = false,
+  priorityTopicLabel,
 }: ZTTeamAIPostCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [showVideo, setShowVideo] = useState(Boolean(item.video_url));
@@ -182,7 +186,9 @@ export default function ZTTeamAIPostCard({
   const displayTime = item.updated_at || item.created_at;
 
   return (
-    <div className="bg-fb-surface rounded-2xl border border-fb-surface-hover/60 shadow-lg hover:border-fb-blue/40 transition-all flex flex-col overflow-hidden group">
+    <div className={`bg-fb-surface rounded-2xl border shadow-lg hover:border-fb-blue/40 transition-all flex flex-col overflow-hidden group ${
+      isTopicPriority ? 'border-amber-500/40' : 'border-fb-surface-hover/60'
+    }`}>
       {/** 1. Top Source Badge Bar */}
       <div className="px-4 py-2 bg-fb-surface-hover/30 border-b border-fb-surface-hover/50 flex items-center justify-between text-[11px] text-fb-text-muted">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -214,6 +220,31 @@ export default function ZTTeamAIPostCard({
           </a>
         )}
       </div>
+
+      {/** 1.1. Topic Priority / Detected Topic Tag Bar */}
+      {(isTopicPriority || item.topic_label) && (
+        <div className={`px-4 py-1.5 border-b flex items-center justify-between gap-2 text-[10px] font-bold ${
+          isTopicPriority
+            ? 'bg-amber-500/10 border-amber-500/20 text-amber-300'
+            : 'bg-cyan-500/5 border-fb-surface-hover/40 text-cyan-300'
+        }`}>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className={`material-symbols-outlined text-[14px] shrink-0 ${isTopicPriority ? 'text-amber-400' : 'text-cyan-400'}`}>
+              {isTopicPriority ? 'local_fire_department' : 'label'}
+            </span>
+            <span className="truncate">
+              {isTopicPriority
+                ? `Ưu tiên đăng trước • ${priorityTopicLabel || item.topic_label || 'Cùng chủ đề đề xuất'}`
+                : `Chủ đề: ${item.topic_label}`}
+            </span>
+          </div>
+          {isTopicPriority && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[9px] shrink-0">
+              Cùng trend
+            </span>
+          )}
+        </div>
+      )}
 
       {/** 2. Facebook Post Header */}
       <div className="p-4 pb-2 flex items-center justify-between">

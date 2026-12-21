@@ -76,6 +76,19 @@ export default function FacebookPageSettings() {
   const [lastPublishTime, setLastPublishTime] = useState<string | null>(null);
   const [nextPublishTime, setNextPublishTime] = useState<string | null>(null);
 
+  /** Viral Topic Auto-Filter State */
+  const [topicPriorityEnabled, setTopicPriorityEnabled] = useState<boolean>(true);
+  const [topicViralMinViews, setTopicViralMinViews] = useState<number>(1000);
+  const [topicLookbackDays, setTopicLookbackDays] = useState<number>(14);
+  const [detectedViralTopic, setDetectedViralTopic] = useState<string | null>(null);
+  const [detectedViralTopicVi, setDetectedViralTopicVi] = useState<string | null>(null);
+  const [detectedViralKeywords, setDetectedViralKeywords] = useState<string[]>([]);
+  const [detectedViralPostTitle, setDetectedViralPostTitle] = useState<string | null>(null);
+  const [detectedViralPostViews, setDetectedViralPostViews] = useState<number>(0);
+  const [detectedViralUpdatedAt, setDetectedViralUpdatedAt] = useState<string | null>(null);
+  const [isDetectingViralTopic, setIsDetectingViralTopic] = useState<boolean>(false);
+  const [queueTopicFilter, setQueueTopicFilter] = useState<'all' | 'matched' | 'other'>('all');
+
   /** Queue & History State */
   const [imagesQueue, setImagesQueue] = useState<any[]>([]);
   const [isLoadingQueue, setIsLoadingQueue] = useState(false);
@@ -98,10 +111,79 @@ export default function FacebookPageSettings() {
   const coverFileInputRef = useRef<HTMLInputElement>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
+  /** Kiểm tra bài viết trong hàng đợi có khớp chủ đề đang cắn đề xuất hay không */
+  const ztteam_isItemMatchingViralTopic = (item: any): boolean => {
+    if (!topicPriorityEnabled || !detectedViralTopic) return false;
+    const norm = (s: string) =>
+      (s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    const targetTopicNorm = norm(detectedViralTopic);
+    const itemTopicNorm = norm(item.topic_label || '');
+    if (
+      itemTopicNorm &&
+      targetTopicNorm &&
+      (itemTopicNorm === targetTopicNorm ||
+        ` ${itemTopicNorm} `.includes(` ${targetTopicNorm} `) ||
+        ` ${targetTopicNorm} `.includes(` ${itemTopicNorm} `))
+    ) {
+      return true;
+    }
+
+    const keywords = Array.from(
+      new Set([targetTopicNorm, ...detectedViralKeywords.map(norm)].filter((k) => k.length >= 3)),
+    );
+    if (keywords.length === 0) return false;
+
+    const itemKws = new Set((item.topic_keywords || []).map(norm).filter(Boolean));
+    for (const kw of keywords) {
+      if (itemKws.has(kw)) return true;
+    }
+
+    const titleNorm = ` ${norm(item.wp_post_title || '')} `;
+    const captionNorm = ` ${norm(item.ai_caption || '')} `;
+    let score = 0;
+    for (const kw of keywords) {
+      const multi = kw.includes(' ');
+      if (titleNorm.includes(` ${kw} `)) score += multi ? 40 : 24;
+      else if (captionNorm.includes(` ${kw} `)) score += multi ? 22 : 12;
+      if (score >= 20) return true;
+    }
+    return false;
+  };
+
   /** Filter items for Queue and History tabs */
   const queueItems = useMemo(() => {
-    return imagesQueue.filter(item => !item.is_posted && item.status !== 'POSTED');
-  }, [imagesQueue]);
+    const raw = imagesQueue.filter(item => !item.is_posted && item.status !== 'POSTED');
+    if (!topicPriorityEnabled || !detectedViralTopic) return raw;
+    const matched: any[] = [];
+    const others: any[] = [];
+    raw.forEach((item) => {
+      if (ztteam_isItemMatchingViralTopic(item)) matched.push(item);
+      else others.push(item);
+    });
+    return [...matched, ...others];
+  }, [imagesQueue, topicPriorityEnabled, detectedViralTopic, detectedViralKeywords]);
+
+  const matchedQueueCount = useMemo(() => {
+    if (!topicPriorityEnabled || !detectedViralTopic) return 0;
+    return queueItems.filter((item) => ztteam_isItemMatchingViralTopic(item)).length;
+  }, [queueItems, topicPriorityEnabled, detectedViralTopic, detectedViralKeywords]);
+
+  const displayedQueueItems = useMemo(() => {
+    if (!topicPriorityEnabled || !detectedViralTopic || queueTopicFilter === 'all') {
+      return queueItems;
+    }
+    if (queueTopicFilter === 'matched') {
+      return queueItems.filter((item) => ztteam_isItemMatchingViralTopic(item));
+    }
+    return queueItems.filter((item) => !ztteam_isItemMatchingViralTopic(item));
+  }, [queueItems, queueTopicFilter, topicPriorityEnabled, detectedViralTopic, detectedViralKeywords]);
 
   const historyItems = useMemo(() => {
     return imagesQueue.filter(item => item.is_posted || item.status === 'POSTED');
@@ -109,6 +191,7 @@ export default function FacebookPageSettings() {
 
   /** Initial Fetch */
   useEffect(() => {
+    setQueueTopicFilter('all');
     ztteam_fetchSites();
     ztteam_fetchSettings();
     api.get('facebook/pages').then(res => {
@@ -276,6 +359,16 @@ export default function FacebookPageSettings() {
       setAutoQueueLimit(data.auto_queue_limit || 3);
       setAutoMaxPostAgeDays(data.auto_max_post_age_days || 1);
 
+      setTopicPriorityEnabled(data.topic_priority_enabled !== undefined ? Boolean(data.topic_priority_enabled) : true);
+      setTopicViralMinViews(data.topic_viral_min_views !== undefined ? Number(data.topic_viral_min_views) : 1000);
+      setTopicLookbackDays(data.topic_lookback_days !== undefined ? Number(data.topic_lookback_days) : 14);
+      setDetectedViralTopic(data.detected_viral_topic || null);
+      setDetectedViralTopicVi(data.detected_viral_topic_vi || null);
+      setDetectedViralKeywords(Array.isArray(data.detected_viral_keywords) ? data.detected_viral_keywords : []);
+      setDetectedViralPostTitle(data.detected_viral_post_title || null);
+      setDetectedViralPostViews(Number(data.detected_viral_post_views) || 0);
+      setDetectedViralUpdatedAt(data.detected_viral_updated_at || null);
+
       setLastRenderTime(data.last_render_time || null);
       setNextRenderTime(data.next_render_time || null);
       setLastPublishTime(data.last_publish_time || null);
@@ -392,6 +485,9 @@ export default function FacebookPageSettings() {
         auto_scan_batch_size: Number(autoScanBatchSize) || 1,
         auto_queue_limit: Number(autoQueueLimit) || 3,
         auto_max_post_age_days: Number(autoMaxPostAgeDays) || 7,
+        topic_priority_enabled: topicPriorityEnabled,
+        topic_viral_min_views: Math.max(100, Number(topicViralMinViews) || 1000),
+        topic_lookback_days: Math.max(1, Math.min(60, Number(topicLookbackDays) || 14)),
         sources
       });
       ztteam_showToast('Đã lưu cấu hình thành công', 'success');
@@ -415,6 +511,63 @@ export default function FacebookPageSettings() {
       ztteam_showToast(err.response?.data?.message || 'Lỗi khi mở checkpoint', 'error');
     } finally {
       setIsClearingCheckpoint(false);
+    }
+  };
+
+  /** Quét video có lượt xem cao nhất (đề xuất) trên Fanpage để nhận diện chủ đề ưu tiên */
+  const ztteam_handleDetectViralTopic = async () => {
+    if (!id) return;
+    try {
+      setIsDetectingViralTopic(true);
+      const res = await api.post(`facebook/pages/${id}/detect-viral-topic`, {
+        forceRefresh: true,
+        minViews: Math.max(100, Number(topicViralMinViews) || 1000),
+        lookbackDays: Math.max(1, Math.min(60, Number(topicLookbackDays) || 14)),
+      });
+      const data = res.data;
+      if (data?.detected && data?.viralTopic) {
+        setDetectedViralTopic(data.viralTopic.topic || null);
+        setDetectedViralTopicVi(data.viralTopic.topicVi || null);
+        setDetectedViralKeywords(Array.isArray(data.viralTopic.keywords) ? data.viralTopic.keywords : []);
+        setDetectedViralPostTitle(data.viralTopic.sourcePostTitle || null);
+        setDetectedViralPostViews(Number(data.viralTopic.sourcePostViews) || 0);
+        setDetectedViralUpdatedAt(new Date().toISOString());
+        ztteam_showToast(data.message || 'Đã nhận diện chủ đề đề xuất thành công!', 'success');
+      } else {
+        setDetectedViralTopic(null);
+        setDetectedViralTopicVi(null);
+        setDetectedViralKeywords([]);
+        setDetectedViralPostTitle(null);
+        setDetectedViralPostViews(0);
+        setDetectedViralUpdatedAt(new Date().toISOString());
+        ztteam_showToast(data?.message || 'Chưa có video nào đạt ngưỡng lượt xem đề xuất.', 'info');
+      }
+      ztteam_loadQueue(true);
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || err.message || 'Lỗi khi quét chủ đề đề xuất', 'error');
+    } finally {
+      setIsDetectingViralTopic(false);
+    }
+  };
+
+  /** Xóa chủ đề đề xuất hiện tại để quay về thứ tự đăng mặc định */
+  const ztteam_handleClearViralTopic = async () => {
+    if (!id) return;
+    try {
+      setIsDetectingViralTopic(true);
+      const res = await api.post(`facebook/pages/${id}/clear-viral-topic`);
+      setDetectedViralTopic(null);
+      setDetectedViralTopicVi(null);
+      setDetectedViralKeywords([]);
+      setDetectedViralPostTitle(null);
+      setDetectedViralPostViews(0);
+      setDetectedViralUpdatedAt(null);
+      setQueueTopicFilter('all');
+      ztteam_showToast(res.data?.message || 'Đã đặt lại chủ đề đề xuất về mặc định', 'success');
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || 'Lỗi khi đặt lại chủ đề đề xuất', 'error');
+    } finally {
+      setIsDetectingViralTopic(false);
     }
   };
 
@@ -1205,6 +1358,222 @@ export default function FacebookPageSettings() {
                   )}
                 </div>
               </div>
+
+              {/** Bộ Lọc Ưu Tiên Video Theo Chủ Đề Đề Xuất (Viral Topic Auto-Filter) */}
+              <div className="pt-2">
+                <div className="bg-fb-surface-hover/30 p-5 rounded-2xl border border-amber-500/30 space-y-4">
+                  <div className="flex items-center justify-between gap-3 pb-2 border-b border-white/5">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-amber-400 text-xl">local_fire_department</span>
+                      <div>
+                        <span className="text-xs font-bold text-fb-text uppercase tracking-wider block">
+                          Bộ Lọc Ưu Tiên Video Theo Chủ Đề Đề Xuất
+                        </span>
+                        <span className="text-[10px] text-fb-text-muted">
+                          Tự động bắt chủ đề từ video có lượt xem cao nhất trên Page và ưu tiên cào/đăng tiếp video cùng chủ đề (ưu tiên mềm)
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="hidden sm:inline-block text-[10px] text-amber-400 font-bold bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20 font-mono">
+                        Auto Topic
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTopicPriorityEnabled(!topicPriorityEnabled)}
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
+                          topicPriorityEnabled ? 'bg-amber-500' : 'bg-black/30 shadow-inner border border-white/5'
+                        }`}
+                        title={topicPriorityEnabled ? 'Đang bật ưu tiên theo chủ đề đề xuất' : 'Đang tắt ưu tiên theo chủ đề đề xuất'}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                            topicPriorityEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {topicPriorityEnabled ? (
+                    <div className="space-y-4">
+                      {/** Cấu hình ngưỡng view & số ngày xét */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="bg-black/20 p-3.5 rounded-xl border border-white/5 space-y-2.5">
+                          <label className="block text-[11px] font-bold text-amber-400 uppercase tracking-wide">
+                            1. Ngưỡng Lượt Xem Đề Xuất
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={100}
+                              step={100}
+                              value={topicViralMinViews}
+                              onChange={(e) => setTopicViralMinViews(Math.max(100, Number(e.target.value) || 1000))}
+                              className="w-28 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
+                            />
+                            <span className="text-[11px] text-fb-text-muted">lượt xem</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[500, 1000, 3000, 5000, 10000].map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                onClick={() => setTopicViralMinViews(v)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                                  topicViralMinViews === v
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-slate-900/60 text-fb-text-muted border-white/5 hover:text-white'
+                                }`}
+                              >
+                                {v >= 1000 ? `${v / 1000}K` : v}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="bg-black/20 p-3.5 rounded-xl border border-white/5 space-y-2.5">
+                          <label className="block text-[11px] font-bold text-amber-400 uppercase tracking-wide">
+                            2. Khoảng Thời Gian Xét Video
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={topicLookbackDays}
+                              onChange={(e) => setTopicLookbackDays(Math.max(1, Math.min(60, Number(e.target.value) || 14)))}
+                              className="w-24 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400 font-mono"
+                            />
+                            <span className="text-[11px] text-fb-text-muted">ngày gần nhất</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[7, 14, 30].map((d) => (
+                              <button
+                                key={d}
+                                type="button"
+                                onClick={() => setTopicLookbackDays(d)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                                  topicLookbackDays === d
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-slate-900/60 text-fb-text-muted border-white/5 hover:text-white'
+                                }`}
+                              >
+                                {d} ngày
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/** Trạng thái chủ đề đang bắt được */}
+                      <div className="bg-black/25 p-4 rounded-xl border border-white/5 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="material-symbols-outlined text-amber-400 text-[18px]">
+                              {detectedViralTopic ? 'trending_up' : 'radar'}
+                            </span>
+                            <span className="text-xs font-bold text-fb-text">
+                              {detectedViralTopic ? 'Chủ Đề Đang Cắn Đề Xuất' : 'Chưa Phát Hiện Chủ Đề Đề Xuất'}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={ztteam_handleDetectViralTopic}
+                              disabled={isDetectingViralTopic}
+                              className="px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/30 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <span className={`material-symbols-outlined text-[15px] ${isDetectingViralTopic ? 'animate-spin' : ''}`}>
+                                {isDetectingViralTopic ? 'sync' : 'search'}
+                              </span>
+                              <span>{isDetectingViralTopic ? 'Đang quét...' : 'Quét chủ đề ngay'}</span>
+                            </button>
+
+                            {detectedViralTopic && (
+                              <button
+                                type="button"
+                                onClick={ztteam_handleClearViralTopic}
+                                disabled={isDetectingViralTopic}
+                                className="px-2.5 py-1.5 bg-fb-surface-hover/70 hover:bg-fb-surface-hover text-fb-text-muted hover:text-fb-text border border-white/5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title="Xóa chủ đề ưu tiên hiện tại để quay về thứ tự đăng FIFO mặc định"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">restart_alt</span>
+                                <span>Đặt lại</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {detectedViralTopic ? (
+                          <div className="space-y-2.5 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2.5 py-1 rounded-full text-xs font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                                <span className="material-symbols-outlined text-[14px]">local_fire_department</span>
+                                {detectedViralTopicVi || detectedViralTopic}
+                              </span>
+                              {detectedViralTopicVi && detectedViralTopicVi.toLowerCase() !== detectedViralTopic.toLowerCase() && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/25">
+                                  {detectedViralTopic}
+                                </span>
+                              )}
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                Khớp {matchedQueueCount}/{queueItems.length} bài trong hàng đợi
+                              </span>
+                            </div>
+
+                            {detectedViralPostTitle && (
+                              <div className="text-[11px] text-fb-text-muted flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className="text-fb-text/80 font-semibold">Video dẫn dắt:</span>
+                                <span className="text-fb-text font-medium line-clamp-1">{detectedViralPostTitle}</span>
+                                {detectedViralPostViews > 0 && (
+                                  <span className="text-amber-400 font-mono font-bold">
+                                    ({detectedViralPostViews.toLocaleString('vi-VN')} views)
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {detectedViralKeywords.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <span className="text-[10px] text-fb-text-muted font-semibold mr-1">Từ khóa ngữ nghĩa:</span>
+                                {detectedViralKeywords.slice(0, 10).map((kw, idx) => (
+                                  <span
+                                    key={`${kw}-${idx}`}
+                                    className="px-2 py-0.5 rounded-md text-[10px] bg-slate-900/80 text-slate-300 border border-white/10 font-mono"
+                                  >
+                                    {kw}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {detectedViralUpdatedAt && (
+                              <p className="text-[10px] text-fb-text-muted/80">
+                                Cập nhật lần cuối: {ztteam_formatDate(detectedViralUpdatedAt)} • Tự động quét mỗi 30 phút. Nếu hết bài cùng chủ đề, hệ thống tự quay về thứ tự cũ để không bỏ lỡ khung giờ đăng.
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-start gap-2 text-[11px] text-fb-text-muted">
+                            <span className="material-symbols-outlined text-cyan-400 text-base mt-0.5 shrink-0">info</span>
+                            <span>
+                              Hệ thống tự động quét video có lượt xem cao nhất trên Page mỗi 30 phút (hoặc bấm <strong>Quét chủ đề ngay</strong>). Khi chưa có video đạt ngưỡng {topicViralMinViews.toLocaleString('vi-VN')} views, Page sẽ đăng theo thứ tự mặc định.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2 bg-black/20 p-2.5 rounded-xl border border-white/5 text-[11px] text-fb-text-muted">
+                      <span className="material-symbols-outlined text-slate-400 text-base mt-0.5 shrink-0">info</span>
+                      <span>Đang tắt bộ lọc ưu tiên chủ đề đề xuất. Hệ thống sẽ lấy bài và xuất bản tuần tự theo thứ tự vào hàng đợi (FIFO).</span>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/** Card 2: Nguồn Website WordPress Liên Kết */}
@@ -1673,6 +2042,59 @@ export default function FacebookPageSettings() {
               </div>
             </div>
 
+            {/** Viral Topic Priority Sub-bar */}
+            {topicPriorityEnabled && detectedViralTopic && (
+              <div className="px-5 py-3 border-b border-fb-surface-hover/50 bg-amber-500/5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                    <span className="material-symbols-outlined text-[14px]">local_fire_department</span>
+                    Ưu tiên chủ đề đề xuất: {detectedViralTopicVi || detectedViralTopic}
+                  </span>
+                  {detectedViralPostViews > 0 && (
+                    <span className="text-[11px] text-fb-text-muted font-mono">
+                      ({detectedViralPostViews.toLocaleString('vi-VN')} views)
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setQueueTopicFilter('all')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                      queueTopicFilter === 'all'
+                        ? 'bg-fb-blue text-white border-fb-blue'
+                        : 'bg-fb-surface-hover/60 text-fb-text-muted border-white/5 hover:text-fb-text'
+                    }`}
+                  >
+                    Tất cả ({queueItems.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQueueTopicFilter('matched')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                      queueTopicFilter === 'matched'
+                        ? 'bg-amber-500/25 text-amber-300 border-amber-500/50'
+                        : 'bg-fb-surface-hover/60 text-fb-text-muted border-white/5 hover:text-fb-text'
+                    }`}
+                  >
+                    Ưu tiên cùng chủ đề ({matchedQueueCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQueueTopicFilter('other')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                      queueTopicFilter === 'other'
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                        : 'bg-fb-surface-hover/60 text-fb-text-muted border-white/5 hover:text-fb-text'
+                    }`}
+                  >
+                    Chủ đề khác ({queueItems.length - matchedQueueCount})
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/** Queue List */}
             <div className="p-6">
               {isLoadingQueue ? (
@@ -1688,9 +2110,25 @@ export default function FacebookPageSettings() {
                     Khi hệ thống tự động cào bài từ nguồn Website WordPress, các bài viết kèm ảnh AI 2K sẽ xuất hiện ở đây và tự động đăng lên Fanpage theo lịch đã thiết lập.
                   </p>
                 </div>
+              ) : displayedQueueItems.length === 0 ? (
+                <div className="py-14 text-center text-fb-text-muted flex flex-col items-center justify-center bg-fb-surface-hover/20 rounded-2xl border border-dashed border-fb-surface-hover/50 gap-2">
+                  <span className="material-symbols-outlined text-4xl text-amber-400/60">filter_alt_off</span>
+                  <p className="text-sm font-bold text-fb-text">
+                    {queueTopicFilter === 'matched'
+                      ? 'Chưa có bài viết nào trong hàng đợi khớp chủ đề đề xuất hiện tại'
+                      : 'Không có bài viết nào thuộc nhóm chủ đề khác'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setQueueTopicFilter('all')}
+                    className="mt-1 px-4 py-1.5 bg-fb-surface-hover text-fb-text rounded-full text-xs font-bold border border-white/10 hover:bg-fb-surface-hover/80 cursor-pointer"
+                  >
+                    Xem tất cả ({queueItems.length} bài)
+                  </button>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                  {queueItems.map((item) => (
+                  {displayedQueueItems.map((item) => (
                     <ZTTeamAIPostCard
                       key={item.id}
                       item={item}
@@ -1698,6 +2136,8 @@ export default function FacebookPageSettings() {
                       pageAvatar={pageAvatar}
                       fbPageId={fbPageId}
                       isPosting={isPosting[item.id] || false}
+                      isTopicPriority={ztteam_isItemMatchingViralTopic(item)}
+                      priorityTopicLabel={detectedViralTopicVi || detectedViralTopic || undefined}
                       onPostNow={(it) => ztteam_publishNow(it)}
                       onRetry={(it) => ztteam_retryQueueItem(it)}
                       onDelete={(it) => ztteam_deleteQueueItem(it)}

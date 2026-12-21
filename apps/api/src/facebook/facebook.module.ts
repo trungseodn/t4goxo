@@ -3,6 +3,8 @@ import { HttpModule } from '@nestjs/axios';
 import { ZTTeamFacebookService } from './facebook.service';
 import { ZTTeamFacebookController } from './facebook.controller';
 import { FBAccountHealthCron } from './fb-account-health.cron';
+import { ZTTeamViralTopicService } from './viral-topic.service';
+import { ZTTeamViralTopicCron } from './viral-topic.cron';
 import { PrismaModule } from '../prisma/prisma.module';
 import { ZTTeamUsersModule } from '../users/users.module';
 import { TelegramModule } from '../telegram/telegram.module';
@@ -18,8 +20,8 @@ import { ZTTeamStoryTestModule } from '../story-test/story-test.module';
     ZTTeamAIModule,
     ZTTeamStoryTestModule,
   ],
-  providers: [ZTTeamFacebookService, FBAccountHealthCron],
+  providers: [ZTTeamFacebookService, FBAccountHealthCron, ZTTeamViralTopicService, ZTTeamViralTopicCron],
   controllers: [ZTTeamFacebookController],
-  exports: [ZTTeamFacebookService],
+  exports: [ZTTeamFacebookService, ZTTeamViralTopicService],
 })
 export class ZTTeamFacebookModule {}

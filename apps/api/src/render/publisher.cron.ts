@@ -16,6 +16,11 @@ import {
 } from '../common/ztteam_storage.util';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 import { ztteam_getNewsComment } from '../common/ztteam_news_comment.util';
+import {
+  ztteam_extractPageViralTopic,
+  ztteam_prioritizeCandidatesByTopic,
+  ztteam_scoreTopicMatch,
+} from '../common/ztteam_topic_filter.util';
 
 /**
  * ZTTeam: Kho Mồi Kích Hoạt Đa Dạng (Dynamic Viral Hook Comments)
@@ -307,17 +312,42 @@ export class ZTTeamPublisherCron {
 
         /** 5. Phân loại bài đăng Video Reel và Ảnh cho Page này */
         const pageReelsOld = pendingReels.filter(r => r.page_id === pageId);
-        const pageImagesWithVideo = pageImages.filter(i => i.video_url);
+        const pageImagesWithVideoRaw = pageImages.filter(i => i.video_url);
         const pageImagesOnly = pageImages.filter(i => !i.video_url);
 
-        /** Tập hợp tất cả các ứng viên Reel */
-        const allAvailableReels = [
-          ...pageReelsOld.map(r => ({ type: 'reel_legacy' as const, data: r })),
-          ...pageImagesWithVideo.map(i => ({ type: 'image_reel' as const, data: i })),
-        ];
+        /** ZTTeam: Ưu tiên mềm theo chủ đề video đang cắn đề xuất của Page (hết bài cùng chủ đề tự động fallback FIFO) */
+        const viralTopic = ztteam_extractPageViralTopic(page);
+        type ZTTeamPublishCandidate = { type: 'reel_legacy' | 'image_reel' | 'image_only'; data: any };
+        const extractCandidateText = (entry: ZTTeamPublishCandidate) => ({
+          title: entry.data?.wp_post_title,
+          caption: entry.data?.ai_caption,
+          topicLabel: entry.data?.topic_label,
+          topicKeywords: entry.data?.topic_keywords,
+        });
 
-        /** Tập hợp tất cả các ứng viên Ảnh */
-        const allAvailableImages = pageImagesOnly.map(i => ({ type: 'image_only' as const, data: i }));
+        /** Tập hợp tất cả các ứng viên Reel (ưu tiên cùng chủ đề đề xuất trước) */
+        const rawAvailableReels: ZTTeamPublishCandidate[] = [
+          ...pageReelsOld.map(r => ({ type: 'reel_legacy' as const, data: r })),
+          ...pageImagesWithVideoRaw.map(i => ({ type: 'image_reel' as const, data: i })),
+        ];
+        const prioritizedReels = ztteam_prioritizeCandidatesByTopic(rawAvailableReels, viralTopic, extractCandidateText);
+        const allAvailableReels = prioritizedReels.items;
+
+        /** Tập hợp tất cả các ứng viên Ảnh (ưu tiên cùng chủ đề đề xuất trước) */
+        const rawAvailableImages: ZTTeamPublishCandidate[] = pageImagesOnly.map(i => ({ type: 'image_only' as const, data: i }));
+        const prioritizedImages = ztteam_prioritizeCandidatesByTopic(rawAvailableImages, viralTopic, extractCandidateText);
+        const allAvailableImages = prioritizedImages.items;
+
+        const pageImagesWithVideo = ztteam_prioritizeCandidatesByTopic(
+          pageImagesWithVideoRaw,
+          viralTopic,
+          (i) => ({
+            title: i.wp_post_title,
+            caption: i.ai_caption,
+            topicLabel: i.topic_label,
+            topicKeywords: i.topic_keywords,
+          }),
+        ).items;
 
         let selectedItem: { type: 'reel_legacy' | 'image_reel' | 'image_only'; data: any } | null = null;
 
@@ -355,6 +385,18 @@ export class ZTTeamPublisherCron {
         }
 
         if (selectedItem) {
+          if (viralTopic) {
+            const matchInfo = ztteam_scoreTopicMatch(extractCandidateText(selectedItem), viralTopic);
+            if (matchInfo.matched) {
+              this.logger.log(
+                `[Ưu tiên chủ đề "${viralTopic.topicVi}"] Page ${page.name}: Chọn bài "${selectedItem.data.wp_post_title}" (score=${matchInfo.score}${matchInfo.reason ? ` | ${matchInfo.reason}` : ''})`,
+              );
+            } else {
+              this.logger.log(
+                `[Ưu tiên chủ đề "${viralTopic.topicVi}"] Page ${page.name}: Hàng đợi chưa có bài cùng chủ đề -> Fallback đăng bài thường "${selectedItem.data.wp_post_title}".`,
+              );
+            }
+          }
           const itemDate = selectedItem.data.created_at || selectedItem.data.updated_at || now;
           eligibleCandidates.push({
             page,

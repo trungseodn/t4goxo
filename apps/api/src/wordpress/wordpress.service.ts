@@ -12,6 +12,12 @@ import { ZTTeamHtmlCleanerService } from './html-cleaner.service';
 import { ztteam_getStorageRoot, ztteam_getImagesPath } from '../common/ztteam_storage.util';
 import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam_news_comment.util';
 import { ZTTeamHookVideoService } from '../media/hook-video.service';
+import { ZTTeamAIService } from '../ai/ai.service';
+import {
+  ztteam_extractPageViralTopic,
+  ztteam_prioritizeCandidatesByTopic,
+  ztteam_scoreTopicMatch,
+} from '../common/ztteam_topic_filter.util';
 
 @Injectable()
 export class ZTTeamWordpressService {
@@ -24,6 +30,7 @@ export class ZTTeamWordpressService {
     private readonly htmlCleaner: ZTTeamHtmlCleanerService,
     @Inject(forwardRef(() => ZTTeamHookVideoService))
     private readonly hookVideoService: ZTTeamHookVideoService,
+    private readonly aiService: ZTTeamAIService,
     private readonly eventEmitter: EventEmitter2,
   ) {
     const secret = process.env.JWT_SECRET || 'default-secret-key-32-chars-long!';
@@ -722,7 +729,12 @@ export class ZTTeamWordpressService {
   /**
    * ZTTeam: Tải ảnh chuẩn, định dạng nội dung và nhập 1 bài viết độc quyền vào Fanpage
    */
-  async ztteam_importPostToPage(page: any, site: any, post: any): Promise<boolean> {
+  async ztteam_importPostToPage(
+    page: any,
+    site: any,
+    post: any,
+    topicMeta?: { topicLabel?: string | null; topicKeywords?: string[] },
+  ): Promise<boolean> {
     const newImageId = crypto.randomUUID();
     const targetDir = ztteam_getImagesPath(newImageId);
     fs.mkdirSync(targetDir, { recursive: true });
@@ -790,6 +802,8 @@ export class ZTTeamWordpressService {
         status: 'COMPLETED',
         video_status: shouldRenderVideo ? 'PENDING' : 'NONE',
         video_engine: page.video_engine || 'hook_image',
+        topic_label: topicMeta?.topicLabel || post.topicLabel || null,
+        topic_keywords: topicMeta?.topicKeywords || post.topicKeywords || [],
       }
     });
 
@@ -860,6 +874,7 @@ export class ZTTeamWordpressService {
     }
 
     let totalSynced = 0;
+    const viralTopic = ztteam_extractPageViralTopic(page);
 
     for (const source of activeSources) {
       if (totalSynced >= batchSize) break;
@@ -873,6 +888,156 @@ export class ZTTeamWordpressService {
         const ownerUserId = options?.userId || page.fb_account?.owner_user_id || site.owner_user_id;
         let pageNum = 1;
         const maxPagesToFetch = 100; // Quét sâu đến 100 trang WP (10.000 bài) để luôn tìm ra bài mới
+        const remainingQuota = options?.forceSync
+          ? batchSize - totalSynced
+          : Math.min(batchSize - totalSynced, Math.max(0, queueLimit - currentQueueCount - totalSynced));
+
+        if (remainingQuota <= 0) break;
+
+        /** Nếu Fanpage đang có chủ đề cắn đề xuất -> thu thập ứng viên trước rồi ưu tiên bài cùng chủ đề (Ưu tiên mềm) */
+        if (viralTopic) {
+          const eligibleCandidates: any[] = [];
+          const seenPostIds = new Set<string>();
+          let keywordMatchedSoFar = 0;
+          const maxTopicScanPages = 6; // Tối đa 600 bài WP mỗi lượt quét ưu tiên chủ đề
+          const targetCandidatePool = Math.max(remainingQuota * 10, 60);
+
+          while (pageNum <= maxTopicScanPages) {
+            let posts: any[] = [];
+            try {
+              posts = await this.ztteam_getPosts(
+                source.target_site_id,
+                ownerUserId,
+                source.target_category_id || undefined,
+                source.target_tags || undefined,
+                pageNum,
+                100
+              );
+            } catch (wpErr: any) {
+              this.logger.log(`Kết thúc phân trang WordPress hoặc hết bài (trang ${pageNum}): ${wpErr.message}`);
+              break;
+            }
+            if (!posts || posts.length === 0) break;
+
+            const reversedPosts = [...posts].reverse();
+            for (const post of reversedPosts) {
+              const postWpIdStr = post.id.toString();
+              if (seenPostIds.has(postWpIdStr)) continue;
+              seenPostIds.add(postWpIdStr);
+
+              const postTitleTrimmed = (post.title || '').trim();
+              const alreadyInThisPage = await this.prisma.ztteam_images.findFirst({
+                where: {
+                  page_id: page.id,
+                  OR: [
+                    { wp_post_id: postWpIdStr },
+                    ...(postTitleTrimmed ? [{ wp_post_title: postTitleTrimmed }] : []),
+                    ...(post.link ? [{ wp_post_url: post.link }] : [])
+                  ]
+                },
+                select: { id: true }
+              });
+              if (alreadyInThisPage) continue;
+
+              const alreadyInThisPageHistory = await this.prisma.ztteam_image_history.findFirst({
+                where: { page_id: page.id, wp_post_id: postWpIdStr },
+                select: { id: true }
+              });
+              if (alreadyInThisPageHistory) continue;
+
+              const currentlyActiveUnposted = await this.prisma.ztteam_images.findFirst({
+                where: { wp_post_id: postWpIdStr, is_posted: false },
+                select: { id: true }
+              });
+              if (currentlyActiveUnposted) continue;
+
+              if (maxAgeDays > 0 && post.date && !options?.forceSync) {
+                const postDate = new Date(post.date);
+                const diffDays = Math.ceil(Math.abs(now.getTime() - postDate.getTime()) / (1000 * 60 * 60 * 24));
+                if (diffDays > maxAgeDays) continue;
+              }
+
+              eligibleCandidates.push(post);
+              if (
+                ztteam_scoreTopicMatch(
+                  { title: post.title, caption: post.excerpt || post.content?.slice(0, 600) },
+                  viralTopic,
+                ).matched
+              ) {
+                keywordMatchedSoFar++;
+              }
+            }
+
+            if (keywordMatchedSoFar >= remainingQuota * 2 || eligibleCandidates.length >= targetCandidatePool) {
+              break;
+            }
+            pageNum++;
+          }
+
+          if (eligibleCandidates.length > 0) {
+            let prioritized = ztteam_prioritizeCandidatesByTopic(eligibleCandidates, viralTopic, (p) => ({
+              title: p.title,
+              caption: p.excerpt || p.content?.slice(0, 600),
+              topicLabel: p.topicLabel,
+              topicKeywords: p.topicKeywords,
+            }));
+
+            /** Nếu từ khóa chưa gom đủ số bài cần lấy -> gọi 1 lượt AI batch để bắt thêm các bài khớp ngữ nghĩa */
+            if (prioritized.matchedCount < remainingQuota) {
+              const nonMatchedSlice = prioritized.matches
+                .filter((m) => !m.match.matched)
+                .slice(0, 30)
+                .map((m) => ({
+                  id: String(m.item.id),
+                  title: m.item.title || '',
+                  excerpt: m.item.excerpt || m.item.content?.slice(0, 220) || '',
+                }));
+
+              if (nonMatchedSlice.length > 0) {
+                const aiResults = await this.aiService.ztteam_batchClassifyTopicMatches(viralTopic, nonMatchedSlice);
+                const aiMap = new Map(aiResults.map((r) => [r.id, r]));
+                for (const cand of eligibleCandidates) {
+                  const hit = aiMap.get(String(cand.id));
+                  if (hit) {
+                    cand.topicLabel = hit.matched ? viralTopic.topic : hit.topic || null;
+                    cand.topicKeywords = hit.keywords;
+                  }
+                }
+                prioritized = ztteam_prioritizeCandidatesByTopic(eligibleCandidates, viralTopic, (p) => ({
+                  title: p.title,
+                  caption: p.excerpt || p.content?.slice(0, 600),
+                  topicLabel: p.topicLabel,
+                  topicKeywords: p.topicKeywords,
+                }));
+              }
+            }
+
+            this.logger.log(
+              `[WP Sync - Ưu tiên chủ đề "${viralTopic.topicVi}"] Page "${page.name}": Tìm thấy ${prioritized.matchedCount}/${eligibleCandidates.length} bài khớp chủ đề đề xuất (lấy tối đa ${remainingQuota} bài).`,
+            );
+
+            for (const entry of prioritized.matches) {
+              if (totalSynced >= batchSize) break;
+              if (currentQueueCount + totalSynced >= queueLimit && !options?.forceSync) break;
+
+              const post = entry.item;
+              const topicMeta = entry.match.matched
+                ? {
+                    topicLabel: post.topicLabel || viralTopic.topic,
+                    topicKeywords: post.topicKeywords?.length ? post.topicKeywords : entry.match.matchedKeywords,
+                  }
+                : {
+                    topicLabel: post.topicLabel || null,
+                    topicKeywords: post.topicKeywords || [],
+                  };
+              const imported = await this.ztteam_importPostToPage(page, site, post, topicMeta);
+              if (imported) {
+                totalSynced++;
+              }
+            }
+          }
+          continue;
+        }
 
         while (totalSynced < batchSize && pageNum <= maxPagesToFetch) {
           if (currentQueueCount + totalSynced >= queueLimit && !options?.forceSync) break;
@@ -1389,10 +1554,52 @@ export class ZTTeamWordpressService {
       this.logger.log(`[Đồng Bộ Độc Quyền] Website ${site.wp_url}: Tìm thấy ${availableUnusedPosts.length} bài mới chưa từng dùng cho ${sitePages.length} Fanpage.`);
 
       // 4. Chia mảng bài viết riêng biệt (Disjoint Slices) cho từng Fanpage
-      // Mỗi bài viết được giao độc quyền cho ĐÚNG 1 Fanpage!
+      // Ưu tiên mềm: Page có chủ đề đề xuất được chọn bài khớp chủ đề từ pool trước, sau đó mới chia bài thường (vẫn độc quyền 100%).
+      const pageAllocatedPosts = new Map<string, any[]>();
+      for (const page of sitePages) {
+        pageAllocatedPosts.set(page.id, []);
+      }
+
+      for (const page of sitePages) {
+        const viralTopic = ztteam_extractPageViralTopic(page);
+        if (!viralTopic || availableUnusedPosts.length === 0) continue;
+
+        const batchForThisPage = maxBatch || page.auto_scan_batch_size || 2;
+        const prioritized = ztteam_prioritizeCandidatesByTopic(availableUnusedPosts, viralTopic, (p) => ({
+          title: p.title,
+          caption: p.excerpt || p.content?.slice(0, 600),
+        }));
+
+        const matchedPosts = prioritized.matches
+          .filter((m) => m.match.matched)
+          .slice(0, batchForThisPage);
+
+        if (matchedPosts.length > 0) {
+          const pickedIds = new Set(matchedPosts.map((m) => m.item.id));
+          const allocated = pageAllocatedPosts.get(page.id)!;
+          for (const m of matchedPosts) {
+            m.item.topicLabel = viralTopic.topic;
+            m.item.topicKeywords = m.match.matchedKeywords;
+            allocated.push(m.item);
+          }
+          for (let idx = availableUnusedPosts.length - 1; idx >= 0; idx--) {
+            if (pickedIds.has(availableUnusedPosts[idx].id)) {
+              availableUnusedPosts.splice(idx, 1);
+            }
+          }
+          this.logger.log(
+            `[Bulk Sync - Ưu tiên chủ đề "${viralTopic.topicVi}"] Page "${page.name}" đã giữ ${matchedPosts.length}/${batchForThisPage} bài cùng chủ đề.`,
+          );
+        }
+      }
+
       for (const page of sitePages) {
         const batchForThisPage = maxBatch || page.auto_scan_batch_size || 2;
-        const pagePosts = availableUnusedPosts.splice(0, batchForThisPage);
+        const pagePosts = pageAllocatedPosts.get(page.id) || [];
+        const remainingNeed = Math.max(0, batchForThisPage - pagePosts.length);
+        if (remainingNeed > 0 && availableUnusedPosts.length > 0) {
+          pagePosts.push(...availableUnusedPosts.splice(0, remainingNeed));
+        }
 
         if (pagePosts.length === 0) {
           continue;

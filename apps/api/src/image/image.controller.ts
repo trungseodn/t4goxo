@@ -18,6 +18,10 @@ import { ZTTeamStoryTestService } from '../story-test/story-test.service';
 import { ZTTeamHookVideoService } from '../media/hook-video.service';
 import { ztteam_getNewsComment } from '../common/ztteam_news_comment.util';
 import { ztteam_extractErrorMessage, ztteam_translateErrorVi } from '../telegram/telegram.service';
+import {
+  ztteam_extractPageViralTopic,
+  ztteam_prioritizeCandidatesByTopic,
+} from '../common/ztteam_topic_filter.util';
 
 @Controller('image')
 export class ZTTeamImageController {
@@ -335,12 +339,31 @@ export class ZTTeamImageController {
       }
     }
     
-    /** Simulate queue to get precise scheduled times for all pending images */
-    const allPending = await this.prisma.ztteam_images.findMany({
+    /** Simulate queue to get precise scheduled times for all pending images (respecting viral topic priority per page) */
+    const rawPending = await this.prisma.ztteam_images.findMany({
        where: { status: { in: ['QUEUED', 'RENDERING', 'COMPLETED'] }, is_posted: false },
        orderBy: { created_at: 'asc' },
        include: { page: true }
     });
+
+    const pendingByPage = new Map<string, typeof rawPending>();
+    for (const item of rawPending) {
+      if (!item.page_id) continue;
+      if (!pendingByPage.has(item.page_id)) pendingByPage.set(item.page_id, []);
+      pendingByPage.get(item.page_id)!.push(item);
+    }
+
+    const allPending: typeof rawPending = [];
+    for (const [, pagePending] of pendingByPage.entries()) {
+      const viralTopic = ztteam_extractPageViralTopic(pagePending[0]?.page);
+      const prioritized = ztteam_prioritizeCandidatesByTopic(pagePending, viralTopic, (item) => ({
+        title: item.wp_post_title,
+        caption: item.ai_caption,
+        topicLabel: (item as any).topic_label,
+        topicKeywords: (item as any).topic_keywords,
+      }));
+      allPending.push(...prioritized.items);
+    }
     
     const pageNextTimeMap = new Map<string, Date | null>();
     const imageScheduledTimeMap = new Map<string, Date | null>();

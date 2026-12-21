@@ -5,13 +5,17 @@ import * as path from 'path';
 import * as fs from 'fs';
 const { diskStorage } = require('multer');
 import { ZTTeamFacebookService } from './facebook.service';
+import { ZTTeamViralTopicService } from './viral-topic.service';
 import { ZTTeamAuthGuard } from '../auth/auth.guard';
 import { ztteam_getStorageRoot } from '../common/ztteam_storage.util';
 
 @Controller('facebook')
 @UseGuards(ZTTeamAuthGuard)
 export class ZTTeamFacebookController {
-  constructor(private facebookService: ZTTeamFacebookService) {}
+  constructor(
+    private facebookService: ZTTeamFacebookService,
+    private viralTopicService: ZTTeamViralTopicService,
+  ) {}
 
   @Post('exchange-token')
   ztteam_exchangeToken(@Body() body: { shortToken: string }, @Request() req: any) {
@@ -86,6 +90,25 @@ export class ZTTeamFacebookController {
   @Post('pages/:pageId/clear-checkpoint')
   ztteam_clearCheckpoint(@Param('pageId') pageId: string, @Request() req: any) {
     return this.facebookService.ztteam_clearCheckpoint(pageId, req.user.sub);
+  }
+
+  @Post('pages/:pageId/detect-viral-topic')
+  ztteam_detectViralTopic(
+    @Param('pageId') pageId: string,
+    @Body() body: { forceRefresh?: boolean; minViews?: number; lookbackDays?: number },
+    @Request() req: any,
+  ) {
+    return this.viralTopicService.ztteam_detectViralTopicForPage(pageId, {
+      forceRefresh: body?.forceRefresh !== false,
+      userId: req.user.sub,
+      minViews: body?.minViews,
+      lookbackDays: body?.lookbackDays,
+    });
+  }
+
+  @Post('pages/:pageId/clear-viral-topic')
+  ztteam_clearViralTopic(@Param('pageId') pageId: string, @Request() req: any) {
+    return this.viralTopicService.ztteam_clearViralTopicForPage(pageId, req.user.sub);
   }
 
   @Get('pages/:pageId/settings')

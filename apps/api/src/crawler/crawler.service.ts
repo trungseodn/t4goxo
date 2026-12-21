@@ -10,8 +10,12 @@ import { ztteam_getImagesPath, ztteam_getStorageRoot } from '../common/ztteam_st
 import { ztteam_getNewsComment, ZTTEAM_NEWS_CAPTION_CTA } from '../common/ztteam_news_comment.util';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ztteam_detectEnglish, ZTTeamContentRejectedException, ZTTeamHistoryVerdict } from '../common/ztteam_content_filter.util';
-import { ztteam_pickLeastLoadedPage } from '../common/ztteam_page_balance.util';
 import { ztteam_normalizeMaxScanPages } from '../common/ztteam_deep_scan.util';
+import {
+  ztteam_extractPageViralTopic,
+  ztteam_pickBestPageWithTopicPriority,
+  ztteam_sanitizeTopicKeywords,
+} from '../common/ztteam_topic_filter.util';
 
 @Injectable()
 export class ZTTeamCrawlerService {
@@ -31,7 +35,7 @@ export class ZTTeamCrawlerService {
    * ZTTeam: Cổng lọc chủ đề & ngôn ngữ. Kiểm tra ngôn ngữ tại chỗ trước (miễn phí), sau đó AI xét chủ đề.
    * Nếu AI không trả lời được thì KHÔNG cho bài đi qua.
    */
-  private async ztteam_assertEnglishHistoryArticle(title: string, content: string): Promise<void> {
+  private async ztteam_assertEnglishHistoryArticle(title: string, content: string): Promise<ZTTeamHistoryVerdict> {
     const language = ztteam_detectEnglish(`${title}\n${content}`);
     if (!language.isEnglish) {
       throw new ZTTeamContentRejectedException('NOT_ENGLISH', language.reason, title);
@@ -50,7 +54,8 @@ export class ZTTeamCrawlerService {
     if (!verdict.isHistory) {
       throw new ZTTeamContentRejectedException('OFF_TOPIC', verdict.reason, title);
     }
-    this.logger.log(`[LỌC CHỦ ĐỀ] Nhận bài lịch sử: "${title}" (${verdict.reason})`);
+    this.logger.log(`[LỌC CHỦ ĐỀ] Nhận bài lịch sử: "${title}" (${verdict.topic ? `Chủ đề: ${verdict.topic} | ` : ''}${verdict.reason})`);
+    return verdict;
   }
 
   /**
@@ -116,7 +121,12 @@ export class ZTTeamCrawlerService {
     }
 
     /** 1.0 Chỉ nhận bài TIẾNG ANH thuộc chủ đề LỊCH SỬ - chặn trước khi tải ảnh, đăng WordPress và chia bài cho Fanpage */
-    await this.ztteam_assertEnglishHistoryArticle(storyTitle, cleanContent);
+    const historyVerdict = await this.ztteam_assertEnglishHistoryArticle(storyTitle, cleanContent);
+    const detectedTopicLabel = historyVerdict.topic || null;
+    const detectedTopicKeywords = ztteam_sanitizeTopicKeywords(
+      historyVerdict.topicKeywords || [],
+      detectedTopicLabel,
+    );
 
     /** 1.1 Tải và lưu trữ ảnh gốc từ website nguồn vào ổ cứng VPS làm bản dự phòng an toàn */
     let sourceBackupImageUrl: string | null = null;
@@ -311,7 +321,7 @@ export class ZTTeamCrawlerService {
 
       /** Bài viết hoàn toàn mới chưa từng xuất hiện trên bất kỳ Page nào */
       if (candidatePages.length > 0) {
-        /** Cân bằng hàng chờ: Page ít bài chờ đăng nhất nhận bài, bằng nhau thì Page lâu nhất chưa nhận bài */
+        /** Ưu tiên mềm theo chủ đề đang cắn đề xuất -> nếu nhiều Page cùng khớp hoặc không Page nào khớp thì cân bằng theo hàng chờ ít nhất */
         let chosenPage = candidatePages[0];
         if (candidatePages.length > 1) {
           const candidateIds = candidatePages.map((p) => p.id);
@@ -340,13 +350,28 @@ export class ZTTeamCrawlerService {
           for (const row of lastAssigned) {
             if (row.page_id && row._max.created_at) lastMap.set(row.page_id, new Date(row._max.created_at).getTime());
           }
-          const pickedId = ztteam_pickLeastLoadedPage(candidatePages.map((p) => ({
-            pageId: p.id,
-            queued: queuedMap.get(p.id) || 0,
-            lastAssignedAt: lastMap.get(p.id) || 0,
-          })));
-          chosenPage = candidatePages.find((p) => p.id === pickedId) || candidatePages[0];
-          this.logger.log(`[Cân bằng hàng chờ] Page ${chosenPage.name} đang có ${queuedMap.get(chosenPage.id) || 0} bài chờ (ít nhất trong ${candidatePages.length} Page)`);
+          const pickResult = ztteam_pickBestPageWithTopicPriority(
+            candidatePages.map((p) => ({
+              pageId: p.id,
+              queued: queuedMap.get(p.id) || 0,
+              lastAssignedAt: lastMap.get(p.id) || 0,
+              viralTopic: ztteam_extractPageViralTopic(p),
+            })),
+            {
+              title: storyTitle,
+              caption: cleanContent.slice(0, 1500),
+              topicLabel: detectedTopicLabel,
+              topicKeywords: detectedTopicKeywords,
+            },
+          );
+          chosenPage = candidatePages.find((p) => p.id === pickResult.pageId) || candidatePages[0];
+          if (pickResult.matchedTopic) {
+            this.logger.log(
+              `[Ưu tiên chủ đề đề xuất] Bài "${storyTitle}" khớp chủ đề "${pickResult.matchedTopicName}" (score=${pickResult.matchScore}) -> ưu tiên giao cho Page "${chosenPage.name}" (đang chờ: ${queuedMap.get(chosenPage.id) || 0})`,
+            );
+          } else {
+            this.logger.log(`[Cân bằng hàng chờ] Page ${chosenPage.name} đang có ${queuedMap.get(chosenPage.id) || 0} bài chờ (ít nhất trong ${candidatePages.length} Page)`);
+          }
         }
         targetPages.push(chosenPage);
         this.logger.log(`[Round-Robin Độc Quyền] Gán bài #${wpResult.id} duy nhất cho Page: ${chosenPage.name} (${chosenPage.id})`);
@@ -404,6 +429,8 @@ export class ZTTeamCrawlerService {
             comment_step: 0,
             status: 'COMPLETED',
             video_status: shouldAutoQueueVideo ? 'PENDING' : 'NONE',
+            ...(detectedTopicLabel ? { topic_label: detectedTopicLabel } : {}),
+            ...(detectedTopicKeywords.length > 0 ? { topic_keywords: detectedTopicKeywords } : {}),
             created_at: new Date(), /** Update timestamp to reflect exact recent crawl/render time */
             updated_at: new Date(),
           },
@@ -422,6 +449,8 @@ export class ZTTeamCrawlerService {
             comment_step: 0,
             status: 'COMPLETED', /** Ready for publisher.cron to post to Facebook! */
             video_status: shouldAutoQueueVideo ? 'PENDING' : 'NONE',
+            topic_label: detectedTopicLabel,
+            topic_keywords: detectedTopicKeywords,
           },
         });
       }
@@ -520,6 +549,8 @@ export class ZTTeamCrawlerService {
             comment_step: 0,
             status: 'COMPLETED',
             video_status: imgRecord.video_url ? 'COMPLETED' : 'PENDING',
+            ...(detectedTopicLabel ? { topic_label: detectedTopicLabel } : {}),
+            ...(detectedTopicKeywords.length > 0 ? { topic_keywords: detectedTopicKeywords } : {}),
             created_at: new Date(),
             updated_at: new Date(),
           },
@@ -539,6 +570,8 @@ export class ZTTeamCrawlerService {
             status: 'COMPLETED',
             video_status: 'PENDING',
             is_posted: false,
+            topic_label: detectedTopicLabel,
+            topic_keywords: detectedTopicKeywords,
           },
         });
       }

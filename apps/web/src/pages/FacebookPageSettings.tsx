@@ -50,6 +50,7 @@ export default function FacebookPageSettings() {
   const [addLinkToComment, setAddLinkToComment] = useState(false);
   const [linkMode, setLinkMode] = useState<'instant' | 'view_threshold' | 'disabled'>('instant');
   const [linkViewThreshold, setLinkViewThreshold] = useState<number>(1000);
+  const [linkCaptionViewThreshold, setLinkCaptionViewThreshold] = useState<number>(20000);
   const [linkTargetPlacement, setLinkTargetPlacement] = useState<'comment' | 'caption' | 'both'>('comment');
   const [linkFallbackAfterHours, setLinkFallbackAfterHours] = useState<number>(12);
   const [isFallbackEnabled, setIsFallbackEnabled] = useState<boolean>(true);
@@ -345,6 +346,11 @@ export default function FacebookPageSettings() {
       setAddLinkToComment(data.add_link_to_comment || false);
       setLinkMode(data.link_mode || 'instant');
       setLinkViewThreshold(data.link_view_threshold !== undefined ? data.link_view_threshold : 1000);
+      setLinkCaptionViewThreshold(
+        data.link_caption_view_threshold !== undefined && data.link_caption_view_threshold !== null
+          ? Number(data.link_caption_view_threshold)
+          : 20000
+      );
       setLinkTargetPlacement(data.link_target_placement || 'comment');
       const fallbackH = data.link_fallback_after_hours !== undefined ? data.link_fallback_after_hours : 12;
       setLinkFallbackAfterHours(fallbackH);
@@ -475,6 +481,7 @@ export default function FacebookPageSettings() {
         add_link_to_comment: false,
         link_mode: linkMode,
         link_view_threshold: Number(linkViewThreshold) || 1000,
+        link_caption_view_threshold: Math.max(0, Number(linkCaptionViewThreshold) || 0),
         link_target_placement: linkTargetPlacement,
         link_fallback_after_hours: isFallbackEnabled ? (Number(linkFallbackAfterHours) || 12) : 0,
         schedule_mode: scheduleMode,
@@ -1299,6 +1306,54 @@ export default function FacebookPageSettings() {
                         />
                       </div>
 
+                      {/** Mốc View Viral tự động gắn link trực tiếp lên đầu Caption */}
+                      <div className="pt-2 border-t border-white/5">
+                        <div className="flex items-center justify-between mb-1.5 gap-2">
+                          <label className="block text-xs font-bold text-emerald-400 uppercase tracking-wide flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[15px]">trending_up</span>
+                            Tự Động Gắn Link Lên Caption Khi Viral
+                          </label>
+                          <span className="text-[10px] text-emerald-300 font-mono font-bold bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                            {linkCaptionViewThreshold > 0
+                              ? `>= ${linkCaptionViewThreshold.toLocaleString('vi-VN')} views`
+                              : 'Đang tắt'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-fb-text-muted mb-2.5">
+                          Khi bài viết đạt mốc view viral (trong vòng 14 ngày), hệ thống tự động chèn link bài viết trực tiếp lên đầu Caption (ưu tiên #1 toàn hệ thống) để kéo traffic về website.
+                        </p>
+
+                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 mb-2">
+                          {[10000, 20000, 50000, 100000, 0].map(cnt => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() => setLinkCaptionViewThreshold(cnt)}
+                              className={`py-2 px-2.5 rounded-lg border text-center transition-all text-xs font-bold ${
+                                linkCaptionViewThreshold === cnt
+                                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 shadow-sm'
+                                  : 'bg-slate-900/60 border-slate-700/60 text-slate-300 hover:border-slate-500'
+                              }`}
+                            >
+                              {cnt === 0 ? 'Tắt (0)' : `${cnt / 1000}k view`}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-fb-text-muted whitespace-nowrap">Hoặc nhập mốc view Caption:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={linkCaptionViewThreshold}
+                            onChange={(e) => setLinkCaptionViewThreshold(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-32 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400 font-mono"
+                          />
+                          <span className="text-[11px] text-fb-text-muted">lượt xem (0 = tắt)</span>
+                        </div>
+                      </div>
+
                       {/** Cơ chế dự phòng Fallback theo thời gian */}
                       <div className="pt-2 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
@@ -1309,7 +1364,7 @@ export default function FacebookPageSettings() {
                             </span>
                           </div>
                           <p className="text-[11px] text-fb-text-muted mt-0.5">
-                            Nếu sau số giờ quy định video vẫn chưa đạt mốc view, hệ thống sẽ tự động gắn link.
+                            Nếu sau số giờ quy định video vẫn chưa đạt mốc view, hệ thống sẽ tự động gắn link (luôn xếp sau toàn bộ bài đã đạt mốc view).
                           </p>
                         </div>
 

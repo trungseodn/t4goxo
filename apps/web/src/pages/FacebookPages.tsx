@@ -683,6 +683,7 @@ export default function FacebookPages() {
   const [bulkBgmList, setBulkBgmList] = useState<any[]>([]);
   const [bulkLinkMode, setBulkLinkMode] = useState<'instant' | 'view_threshold' | 'disabled'>('view_threshold');
   const [bulkLinkViewThreshold, setBulkLinkViewThreshold] = useState<number>(1000);
+  const [bulkLinkCaptionViewThreshold, setBulkLinkCaptionViewThreshold] = useState<number>(20000);
   const [bulkLinkPlacement, setBulkLinkPlacement] = useState<'comment' | 'caption' | 'both'>('comment');
   const [bulkLinkFallbackHours, setBulkLinkFallbackHours] = useState<number>(12);
 
@@ -845,6 +846,7 @@ export default function FacebookPages() {
         autoPublishEnabled: bulkAutoPublish,
         linkMode: bulkLinkMode,
         linkViewThreshold: bulkLinkViewThreshold,
+        linkCaptionViewThreshold: bulkLinkCaptionViewThreshold,
         linkTargetPlacement: bulkLinkPlacement,
         linkFallbackAfterHours: bulkLinkFallbackHours,
       });
@@ -2278,6 +2280,26 @@ export default function FacebookPages() {
                             }`}
                           >
                             {cnt >= 1000 ? `${cnt / 1000}k` : cnt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-emerald-300">Mốc Caption Viral:</span>
+                      <div className="flex items-center gap-1.5">
+                        {[10000, 20000, 50000, 0].map(cnt => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => setBulkLinkCaptionViewThreshold(cnt)}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold border transition-all ${
+                              bulkLinkCaptionViewThreshold === cnt
+                                ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                                : 'bg-slate-900 border-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {cnt === 0 ? 'Tắt' : `${cnt / 1000}k`}
                           </button>
                         ))}
                       </div>

@@ -69,6 +69,7 @@ export class ZTTeamFacebookController {
       autoPublishEnabled?: boolean;
       linkMode?: 'instant' | 'view_threshold' | 'disabled';
       linkViewThreshold?: number;
+      linkCaptionViewThreshold?: number;
       linkTargetPlacement?: 'comment' | 'caption' | 'both';
       linkFallbackAfterHours?: number;
     },

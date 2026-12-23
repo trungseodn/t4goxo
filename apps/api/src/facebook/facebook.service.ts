@@ -10,6 +10,7 @@ import {
   ztteam_extractPageViralTopic,
   ztteam_prioritizeCandidatesByTopic,
 } from '../common/ztteam_topic_filter.util';
+import { ztteam_buildCaptionWithLink } from '../common/ztteam_link_tracker.util';
 
 /**
  * ZTTeam: Làm sạch caption trước khi gửi lên Facebook: bỏ ký hiệu tô sáng [[...]] (chỉ dùng cho video),
@@ -860,6 +861,7 @@ export class ZTTeamFacebookService {
       add_link_to_comment: page.add_link_to_comment,
       link_mode: (page as any).link_mode || 'instant',
       link_view_threshold: (page as any).link_view_threshold !== undefined ? (page as any).link_view_threshold : 1000,
+      link_caption_view_threshold: (page as any).link_caption_view_threshold !== undefined ? (page as any).link_caption_view_threshold : 20000,
       link_target_placement: (page as any).link_target_placement || 'comment',
       link_fallback_after_hours: (page as any).link_fallback_after_hours !== undefined ? (page as any).link_fallback_after_hours : 12,
       schedule_mode: page.schedule_mode,
@@ -934,6 +936,7 @@ export class ZTTeamFacebookService {
       add_link_to_comment: config.add_link_to_comment,
       link_mode: config.link_mode !== undefined ? config.link_mode : 'instant',
       link_view_threshold: config.link_view_threshold !== undefined ? Number(config.link_view_threshold) : 1000,
+      ...(config.link_caption_view_threshold !== undefined ? { link_caption_view_threshold: Math.max(0, Number(config.link_caption_view_threshold) || 0) } : {}),
       link_target_placement: config.link_target_placement || 'comment',
       link_fallback_after_hours: config.link_fallback_after_hours !== undefined ? Number(config.link_fallback_after_hours) : 12,
       schedule_mode: config.schedule_mode,
@@ -1126,6 +1129,7 @@ export class ZTTeamFacebookService {
       autoPublishEnabled?: boolean;
       linkMode?: 'instant' | 'view_threshold' | 'disabled';
       linkViewThreshold?: number;
+      linkCaptionViewThreshold?: number;
       linkTargetPlacement?: 'comment' | 'caption' | 'both';
       linkFallbackAfterHours?: number;
     }
@@ -1140,6 +1144,7 @@ export class ZTTeamFacebookService {
       autoPublishEnabled,
       linkMode,
       linkViewThreshold,
+      linkCaptionViewThreshold,
       linkTargetPlacement,
       linkFallbackAfterHours
     } = data;
@@ -1224,6 +1229,9 @@ export class ZTTeamFacebookService {
       }
       if (linkViewThreshold !== undefined) {
         updateData.link_view_threshold = Number(linkViewThreshold);
+      }
+      if (linkCaptionViewThreshold !== undefined) {
+        updateData.link_caption_view_threshold = Math.max(0, Number(linkCaptionViewThreshold) || 0);
       }
       if (linkTargetPlacement) {
         updateData.link_target_placement = linkTargetPlacement;
@@ -3211,8 +3219,8 @@ export class ZTTeamFacebookService {
       const res = await firstValueFrom(
         this.httpService.post(
           `https://graph.facebook.com/${this.API_VERSION}/${postId}`,
-          null,
-          { params: payload }
+          payload,
+          { timeout: 15000 }
         )
       );
       return res.data;
@@ -3253,6 +3261,7 @@ export class ZTTeamFacebookService {
     let captionSuccess = false;
     let lastError: any = null;
     let isRateLimit = false;
+    let isPermanentCaptionError = false;
 
     // 1. Chèn vào Comment
     if (placement === 'comment' || placement === 'both') {
@@ -3269,32 +3278,45 @@ export class ZTTeamFacebookService {
         const errMsg = cmtErr.response?.data?.error?.message || cmtErr.message || '';
         const errCode = cmtErr.response?.data?.error?.code;
         const errSub = cmtErr.response?.data?.error?.error_subcode;
-        if (errCode === 368 || errSub === 1390008 || errSub === 4854002 || errMsg.includes('limit') || errMsg.includes('spam')) {
+        if (errCode === 368 || errSub === 1390008 || errSub === 4854002 || errMsg.toLowerCase().includes('limit') || errMsg.toLowerCase().includes('spam')) {
           isRateLimit = true;
         }
         this.logger.error(`[Link Injection] Lỗi gắn comment cho bài ${postId}: ${errMsg}`);
       }
     }
 
-    // 2. Chèn vào Caption
+    // 2. Chèn trực tiếp lên ĐẦU Caption (tối ưu hiển thị ngay trên Reels mobile)
     if (placement === 'caption' || placement === 'both') {
       try {
         const prefixes = [
-          '👉 Discover more here:',
+          '👉 Full story here:',
           '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
+          '📌 Full details here:',
+          '👇 Read more here:',
+          '🔗 Full article:'
         ];
         const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-        const cleanOldCaption = (currentCaption || '').split(/\n\n.*utm_source=/)[0].trim();
-        const newCaption = `${cleanOldCaption}\n\n${prefix} ${trackingLink}`;
+        const newCaption = ztteam_buildCaptionWithLink({
+          currentCaption,
+          trackingLink,
+          wpPostUrl,
+          prefix,
+        });
 
         await this.ztteam_updatePostCaption(page.fb_page_id, postId, newCaption, isVideo);
         captionSuccess = true;
-        this.logger.log(`[Link Injection] Đã cập nhật caption bài ${postId} trên Page "${page.name}"`);
+        this.logger.log(`[Link Injection] Đã gắn link trực tiếp lên đầu caption bài ${postId} trên Page "${page.name}"`);
       } catch (capErr: any) {
-        this.logger.error(`[Link Injection] Lỗi cập nhật caption cho bài ${postId}: ${capErr.message}`);
+        lastError = capErr;
+        const errMsg = capErr.response?.data?.error?.message || capErr.message || '';
+        const errCode = capErr.response?.data?.error?.code;
+        const errSub = capErr.response?.data?.error?.error_subcode;
+        if (errCode === 368 || errSub === 1390008 || errSub === 4854002 || errMsg.toLowerCase().includes('limit') || errMsg.toLowerCase().includes('spam')) {
+          isRateLimit = true;
+        } else if (errCode === 100 || errCode === 10 || errCode === 200 || errSub === 33) {
+          isPermanentCaptionError = true;
+        }
+        this.logger.error(`[Link Injection] Lỗi cập nhật caption cho bài ${postId} (code=${errCode}, sub=${errSub}): ${errMsg}`);
       }
     }
 
@@ -3305,6 +3327,7 @@ export class ZTTeamFacebookService {
       placement,
       lastError,
       isRateLimit,
+      isPermanentCaptionError,
     };
   }
 

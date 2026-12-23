@@ -97,6 +97,7 @@ model ztteam_pages {
   add_link_to_comment            Boolean  @default(false)
   link_mode                      String   @default("instant") /** 'instant' | 'view_threshold' | 'disabled' */
   link_view_threshold            Int      @default(1000)
+  link_caption_view_threshold    Int      @default(20000) /** Tự động gắn link trực tiếp lên Caption khi đạt mốc view viral (0 = tắt) */
   link_target_placement          String   @default("comment") /** 'comment' | 'caption' | 'both' */
   link_fallback_after_hours      Int      @default(12)
   schedule_mode                  String   @default("fixed") 

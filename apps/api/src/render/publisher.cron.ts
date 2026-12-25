@@ -21,6 +21,7 @@ import {
   ztteam_prioritizeCandidatesByTopic,
   ztteam_scoreTopicMatch,
 } from '../common/ztteam_topic_filter.util';
+import { ztteam_stripUtmParams } from '../common/ztteam_link_tracker.util';
 
 /**
  * ZTTeam: Kho Mồi Kích Hoạt Đa Dạng (Dynamic Viral Hook Comments)
@@ -550,16 +551,7 @@ export class ZTTeamPublisherCron {
         }
       }
 
-      const slugify = (text: string) => {
-        if (!text) return '';
-        return text.toString().toLowerCase()
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-          .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-      };
-
-      const utmMedium = slugify(page?.fb_account?.name || 'account');
-      const utmCampaign = slugify(page?.name || 'page');
-      const trackingLink = reel.wp_post_url ? `${reel.wp_post_url}${reel.wp_post_url.includes('?') ? '&' : '?'}utm_source=reel&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
+      const trackingLink = ztteam_stripUtmParams(reel.wp_post_url);
 
       const shouldAttachLinkNow = (page as any).link_mode !== 'view_threshold' && (page as any).link_mode !== 'disabled';
 
@@ -770,16 +762,7 @@ export class ZTTeamPublisherCron {
 
       let caption = image.ai_caption || image.wp_post_title || '';
 
-      const slugify = (text: string) => {
-        if (!text) return '';
-        return text.toString().toLowerCase()
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-          .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-      };
-
-      const utmMedium = slugify(page?.fb_account?.name || 'account');
-      const utmCampaign = slugify(page?.name || 'page');
-      const trackingLink = image.wp_post_url ? `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
+      const trackingLink = ztteam_stripUtmParams(image.wp_post_url);
 
       const shouldAttachLinkNow = (page as any).link_mode !== 'view_threshold' && (page as any).link_mode !== 'disabled';
 
@@ -1153,11 +1136,7 @@ export class ZTTeamPublisherCron {
           /** Chuẩn bị nội dung reply Part 2 + link bài viết */
           let replyContent = img.ai_first_comment;
           if (!replyContent || replyContent === 'NO_LINK') {
-            const utmMedium = this.ztteam_slugify(img.page?.fb_account?.name || 'account');
-            const utmCampaign = this.ztteam_slugify(img.page?.name || 'page');
-            const trackingLink = img.wp_post_url
-              ? `${img.wp_post_url}${img.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`
-              : '';
+            const trackingLink = ztteam_stripUtmParams(img.wp_post_url);
             replyContent = `👉 FULL STORY HERE 👇👇👇\n${trackingLink}`;
           }
 

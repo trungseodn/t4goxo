@@ -157,6 +157,31 @@ export function ztteam_sortLinkInjectionTasks<T extends ZTTeamLinkTaskSortable>(
 }
 
 /**
+ * Loại bỏ toàn bộ tham số utm_* khỏi URL (giữ nguyên các tham số khác nếu có) để gắn link sạch.
+ */
+export function ztteam_stripUtmParams(url?: string | null): string {
+  const raw = (url || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    const keysToDelete: string[] = [];
+    parsed.searchParams.forEach((_, key) => {
+      if (key.toLowerCase().startsWith('utm_')) {
+        keysToDelete.push(key);
+      }
+    });
+    for (const key of keysToDelete) {
+      parsed.searchParams.delete(key);
+    }
+    return parsed.toString();
+  } catch {
+    return raw
+      .replace(/([?&])utm_[^&#]*(&|$)/gi, (_, sep, trailing) => (trailing === '&' ? sep : ''))
+      .replace(/[?&]$/, '');
+  }
+}
+
+/**
  * Xây dựng caption có gắn link trực tiếp ở ĐẦU caption để hiển thị ngay trên Reels mobile/desktop.
  * Đảm bảo idempotent: loại bỏ dòng link đã chèn trước đó (nếu có ở đầu hoặc cuối) để không bị trùng link.
  */
@@ -167,8 +192,8 @@ export function ztteam_buildCaptionWithLink(params: {
   prefix: string;
 }): string {
   const { currentCaption = '', trackingLink, wpPostUrl, prefix } = params;
-  const cleanLink = trackingLink.trim();
-  const baseUrl = (wpPostUrl || '').trim().split('?')[0];
+  const cleanLink = ztteam_stripUtmParams(trackingLink);
+  const baseUrl = ztteam_stripUtmParams(wpPostUrl || cleanLink).split('?')[0];
 
   const blocks = (currentCaption || '')
     .replace(/\r\n/g, '\n')

@@ -214,16 +214,8 @@ export default function ImageFactory() {
               const isFailed = image.status === 'FAILED';
               const isPublishingNow = isPosting[image.id] || false;
 
-              /** Build tracking link and caption preview */
-              const slugify = (text: string) => {
-                if (!text) return '';
-                return text.toString().toLowerCase()
-                  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                  .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-              };
-              const utmMedium = slugify(image.page?.fb_account?.name || 'account');
-              const utmCampaign = slugify(image.page?.name || 'page');
-              const trackingLink = image.wp_post_url ? `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
+              /** Build clean article link and caption preview (no UTM) */
+              const trackingLink = image.wp_post_url ? image.wp_post_url.trim() : '';
 
               let captionText = ztteam_cleanCaption(image.ai_caption || image.wp_post_title);
               if (image.wp_post_url && image.page?.add_link_to_caption) {

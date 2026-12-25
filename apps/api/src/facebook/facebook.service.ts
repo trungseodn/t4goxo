@@ -10,7 +10,10 @@ import {
   ztteam_extractPageViralTopic,
   ztteam_prioritizeCandidatesByTopic,
 } from '../common/ztteam_topic_filter.util';
-import { ztteam_buildCaptionWithLink } from '../common/ztteam_link_tracker.util';
+import {
+  ztteam_buildCaptionWithLink,
+  ztteam_stripUtmParams,
+} from '../common/ztteam_link_tracker.util';
 
 /**
  * ZTTeam: Làm sạch caption trước khi gửi lên Facebook: bỏ ký hiệu tô sáng [[...]] (chỉ dùng cho video),
@@ -2409,9 +2412,7 @@ export class ZTTeamFacebookService {
     const shortId = fbPostId.includes('_') ? fbPostId.split('_')[1] : fbPostId;
 
     if (manualLink) {
-      trackingLink = manualLink;
-      const utmCampaign = 'ztteam_auto_manual';
-      trackingLink = `${trackingLink}${trackingLink.includes('?') ? '&' : '?'}utm_source=facebook&utm_medium=manual&utm_campaign=${utmCampaign}`;
+      trackingLink = ztteam_stripUtmParams(manualLink);
     } else {
       const reel = await this.prisma.ztteam_reels.findFirst({
         where: { OR: [{ fb_post_id: fbPostId }, { fb_post_id: shortId }] }
@@ -2424,10 +2425,7 @@ export class ZTTeamFacebookService {
       if (!record) throw new BadRequestException('Bài viết này không được tạo từ hệ thống (Không tìm thấy trên Database)');
       if (!record.wp_post_url) throw new BadRequestException('Bài viết này không có link nguồn (wp_post_url)');
 
-      trackingLink = record.wp_post_url;
-      const utmMedium = reel ? 'reel' : 'image';
-      const utmCampaign = 'ztteam_auto';
-      trackingLink = `${trackingLink}${trackingLink.includes('?') ? '&' : '?'}utm_source=facebook&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
+      trackingLink = ztteam_stripUtmParams(record.wp_post_url);
     }
 
     const prefixes = ['👉 See details here:', '🔗 Original article link:', '👇 Full article link:'];
@@ -3243,19 +3241,10 @@ export class ZTTeamFacebookService {
     isVideo?: boolean;
     utmSource?: string;
   }) {
-    const { page, postId, wpPostUrl, placement, currentCaption = '', isVideo = false, utmSource = 'reel' } = params;
+    const { page, postId, wpPostUrl, placement, currentCaption = '', isVideo = false } = params;
     if (!postId || !wpPostUrl) return { success: false, error: 'Thiếu postId hoặc wpPostUrl' };
 
-    const slugify = (text: string) => {
-      if (!text) return '';
-      return text.toString().toLowerCase()
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-    };
-
-    const utmMedium = slugify(page?.fb_account?.name || 'account');
-    const utmCampaign = slugify(page?.name || 'page');
-    const trackingLink = `${wpPostUrl}${wpPostUrl.includes('?') ? '&' : '?'}utm_source=${utmSource}&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
+    const trackingLink = ztteam_stripUtmParams(wpPostUrl);
 
     let commentSuccess = false;
     let captionSuccess = false;

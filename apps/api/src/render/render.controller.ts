@@ -10,6 +10,7 @@ import { map } from 'rxjs/operators';
 import { ZTTeamFacebookService } from '../facebook/facebook.service';
 import { ztteam_getReelsPath } from '../common/ztteam_storage.util';
 import { ztteam_getNewsComment } from '../common/ztteam_news_comment.util';
+import { ztteam_stripUtmParams } from '../common/ztteam_link_tracker.util';
 
 /**
  * ZTTeamRenderController — API endpoints for managing reel rendering.
@@ -342,9 +343,7 @@ export class ZTTeamRenderController {
         }
       }
       
-      const utmMedium = slugify(r.page?.fb_account?.name || 'account');
-      const utmCampaign = slugify(r.page?.name || 'page');
-      const trackingLink = r.wp_post_url ? `${r.wp_post_url}${r.wp_post_url.includes('?') ? '&' : '?'}utm_source=reel&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
+      const trackingLink = ztteam_stripUtmParams(r.wp_post_url);
       
       if (r.wp_post_url && r.page?.add_link_to_caption) {
         const prefixes = [
@@ -484,21 +483,12 @@ export class ZTTeamRenderController {
       }
       
       if (reel.wp_post_url) {
-        const slugify = (text: string) => {
-          if (!text) return '';
-          return text.toString().toLowerCase()
-            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-        };
         const pageData = await this.prisma.ztteam_pages.findUnique({
           where: { id: reel.page_id },
-          include: { fb_account: true }
         });
-        
-        const utmMedium = slugify(pageData?.fb_account?.name || 'account');
-        const utmCampaign = slugify(pageData?.name || 'page');
-        trackingLinkManual = `${reel.wp_post_url}${reel.wp_post_url.includes('?') ? '&' : '?'}utm_source=reel&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
-        
+
+        trackingLinkManual = ztteam_stripUtmParams(reel.wp_post_url);
+
         if (pageData?.add_link_to_caption) {
           const prefixes = [
             '👉 Discover more here:',

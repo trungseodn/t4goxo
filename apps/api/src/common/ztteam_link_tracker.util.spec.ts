@@ -4,6 +4,7 @@ import {
   ztteam_hasCaptionLink,
   ztteam_resolveNextLinkInjectedType,
   ztteam_sortLinkInjectionTasks,
+  ztteam_stripUtmParams,
 } from './ztteam_link_tracker.util';
 import { ztteam_formatFbCaption } from './ztteam_fb_caption.util';
 
@@ -153,7 +154,18 @@ describe('ztteam_link_tracker.util', () => {
     ]);
   });
 
-  test('places link at the TOP of caption cleanly and stays idempotent with ztteam_formatFbCaption', () => {
+  test('strips all utm_* params while keeping other query params intact', () => {
+    expect(
+      ztteam_stripUtmParams('https://history.imsb.info/45506/?utm_source=caption_viral&utm_medium=acc&utm_campaign=page'),
+    ).toBe('https://history.imsb.info/45506/');
+    expect(
+      ztteam_stripUtmParams('https://history.imsb.info/45506/?ref=fb&utm_source=reel&utm_campaign=test'),
+    ).toBe('https://history.imsb.info/45506/?ref=fb');
+    expect(ztteam_stripUtmParams('https://history.imsb.info/45506/')).toBe('https://history.imsb.info/45506/');
+    expect(ztteam_stripUtmParams('')).toBe('');
+  });
+
+  test('places clean non-UTM link at the TOP of caption and replaces any legacy UTM link block', () => {
     const caption = [
       'VIETNAM 1968',
       'He refused the order that night.',
@@ -163,27 +175,29 @@ describe('ztteam_link_tracker.util', () => {
     ].join('\n\n');
 
     const url = 'https://history.imsb.info/45506/';
-    const tracking = `${url}?utm_source=caption_viral&utm_medium=acc&utm_campaign=page`;
+    const legacyUtmUrl = `${url}?utm_source=caption_viral&utm_medium=acc&utm_campaign=page`;
 
     const built = ztteam_buildCaptionWithLink({
       currentCaption: caption,
-      trackingLink: tracking,
+      trackingLink: legacyUtmUrl,
       wpPostUrl: url,
       prefix: 'Read the full story:',
     });
 
     const formatted = ztteam_formatFbCaption(built);
-    expect(formatted.startsWith(`Read the full story: ${tracking}\n\nVIETNAM 1968`)).toBe(true);
+    expect(formatted.startsWith(`Read the full story: ${url}\n\nVIETNAM 1968`)).toBe(true);
+    expect(formatted).not.toContain('utm_source');
     expect(formatted).not.toContain('VIETNAM 1968 History —');
 
-    // Re-running on already-injected caption does not duplicate the link
+    // Re-running on already-injected caption (even with old UTM block) does not duplicate the link
     const rebuilt = ztteam_buildCaptionWithLink({
-      currentCaption: formatted,
-      trackingLink: tracking,
+      currentCaption: `Old: ${legacyUtmUrl}\n\n${formatted}`,
+      trackingLink: url,
       wpPostUrl: url,
       prefix: 'Full story:',
     });
     expect(rebuilt.match(/history\.imsb\.info\/45506/g)?.length).toBe(1);
+    expect(rebuilt).not.toContain('utm_source');
   });
 
   test('resolves next link_injected_type properly for comment -> both and permanent caption error', () => {

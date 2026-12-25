@@ -22,6 +22,7 @@ import {
   ztteam_extractPageViralTopic,
   ztteam_prioritizeCandidatesByTopic,
 } from '../common/ztteam_topic_filter.util';
+import { ztteam_stripUtmParams } from '../common/ztteam_link_tracker.util';
 
 @Controller('image')
 export class ZTTeamImageController {
@@ -854,19 +855,7 @@ export class ZTTeamImageController {
     let trackingLinkManual = '';
     
     if (image.wp_post_url) {
-      const slugify = (text: string) => {
-        if (!text) return '';
-        return text.toString().toLowerCase()
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-          .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
-      };
-      const pageData = await this.prisma.ztteam_pages.findUnique({
-        where: { id: image.page_id },
-        include: { fb_account: true }
-      }) as any;
-      const utmMedium = slugify(pageData?.fb_account?.name || 'account');
-      const utmCampaign = slugify(pageData?.name || 'page');
-      trackingLinkManual = `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`;
+      trackingLinkManual = ztteam_stripUtmParams(image.wp_post_url);
       
       if (image.page?.add_link_to_caption) {
         const prefixes = [
